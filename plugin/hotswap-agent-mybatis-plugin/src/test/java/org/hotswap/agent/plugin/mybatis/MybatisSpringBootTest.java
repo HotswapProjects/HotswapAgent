@@ -1,6 +1,7 @@
 package org.hotswap.agent.plugin.mybatis;
 
 import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.session.SqlSessionFactory;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.plugin.mybatis.proxy.ProxyReset;
 import org.hotswap.agent.plugin.mybatis.springboot.*;
@@ -32,6 +33,8 @@ public class MybatisSpringBootTest extends BaseTest {
     BootUserMapper bootUserMapper;
     @Autowired
     BootUserNotXmlMapper bootUserNotXmlMapper;
+    @Autowired
+    SqlSessionFactory sqlSessionFactory;
 
     @BeforeClass
     public static void setup() throws Exception {
@@ -55,6 +58,8 @@ public class MybatisSpringBootTest extends BaseTest {
         bootUser = bootUserMapper.getUserXML("jim");
         assertNull(bootUser.getName());
         assertNotNull(bootUser.getEmail());
+        // the short id is not ambiguous after the statement is loaded again
+        assertNotNull(sqlSessionFactory.getConfiguration().getMappedStatement("getUserXML"));
     }
 
 

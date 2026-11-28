@@ -283,21 +283,17 @@ public class MyBatisPlusTransformers {
     @OnClassLoadEvent(classNameRegexp = "com.baomidou.mybatisplus.core.MybatisConfiguration\\$StrictMap")
     public static void patchPlusStrictMap(CtClass ctClass, ClassPool classPool)
             throws NotFoundException, CannotCompileException {
-        // To avoid xxx collection already contains value for xxx.
-        CtMethod method = ctClass.getDeclaredMethod("put", new CtClass[]{
-                classPool.get(String.class.getName()), classPool.get(Object.class.getName())
-        });
-        method.insertBefore("if(containsKey($1)){remove($1);}");
-
-        LOGGER.debug("com.baomidou.mybatisplus.core.MybatisConfiguration$StrictMap patched.");
+        patchStrictMap(ctClass, classPool);
     }
 
     @OnClassLoadEvent(classNameRegexp = "com.baomidou.mybatisplus.core.MybatisConfiguration")
     public static void patchPlusConfiguration(CtClass ctClass, ClassPool classPool)
             throws NotFoundException, CannotCompileException {
         MyBatisRefreshCommands.isMybatisPlus = true;
+        // The short key of the statement is removed with it, or the statement that is put again would make it ambiguous.
         CtMethod removeMappedStatementMethod = CtNewMethod.make("public void $$removeMappedStatement(String statementName){" +
-                "mappedStatements.remove(statementName);" +
+                "Object old = mappedStatements.remove(statementName);" +
+                "mappedStatements.remove(statementName.substring(statementName.lastIndexOf('.') + 1), old);" +
                 "}", ctClass);
         ctClass.addMethod(removeMappedStatementMethod);
 

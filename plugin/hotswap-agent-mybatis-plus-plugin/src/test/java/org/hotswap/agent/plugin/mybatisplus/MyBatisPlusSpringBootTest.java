@@ -99,6 +99,9 @@ public class MyBatisPlusSpringBootTest extends BaseTest {
 
         PlusUser user2 = plusMapper.getUserXML("User1");
         assertEquals("User2", user2.getName1());
+        // the short id is not ambiguous after the statement is loaded again
+        assertNotNull(applicationContext.getBean(SqlSessionFactory.class).getConfiguration()
+                .getMappedStatement("getUserXML"));
     }
 
     @Test
