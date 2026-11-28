@@ -232,13 +232,17 @@ public class MyBatisTransformers {
     public static void patchStrictMap(CtClass ctClass, ClassPool classPool)
             throws NotFoundException, CannotCompileException {
 
-        // To avoid xxx collection already contains value for xxx.
+        // To avoid xxx collection already contains value for xxx. The short key of the entry is removed with it,
+        // or the entry that is put again would make it ambiguous.
         CtMethod method = ctClass.getDeclaredMethod("put", new CtClass[]{
                 classPool.get(String.class.getName()), classPool.get(Object.class.getName())
         });
-        method.insertBefore("if(containsKey($1)){remove($1);}");
+        method.insertBefore("if (containsKey($1)) {" +
+                "    Object old = remove($1);" +
+                "    remove($1.substring($1.lastIndexOf('.') + 1), old);" +
+                "}");
 
-        LOGGER.debug("org.apache.ibatis.session.Configuration$StrictMap patched.");
+        LOGGER.debug("{} patched.", ctClass.getName());
     }
 
     @OnClassLoadEvent(classNameRegexp = "org.apache.ibatis.reflection.DefaultReflectorFactory")
