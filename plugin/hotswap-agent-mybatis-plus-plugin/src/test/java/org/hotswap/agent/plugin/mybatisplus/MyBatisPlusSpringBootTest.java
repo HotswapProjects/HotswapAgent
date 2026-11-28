@@ -8,15 +8,16 @@ import org.hotswap.agent.plugin.mybatisplus.entity.PlusUser;
 import org.hotswap.agent.plugin.mybatisplus.entity.PlusUser2;
 import org.hotswap.agent.plugin.mybatisplus.mapper.PlusMapper;
 import org.hotswap.agent.plugin.mybatisplus.mapper.PlusMapper2;
-import org.junit.BeforeClass;
-import org.junit.Ignore;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
-import org.junit.runner.RunWith;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
-import org.springframework.test.context.junit4.SpringRunner;
+import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import javax.sql.DataSource;
 import java.io.File;
@@ -25,10 +26,11 @@ import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
-@RunWith(SpringRunner.class)
+@ExtendWith(SpringExtension.class)
 @SpringBootTest(classes = Application.class, properties = "spring.config.location=classpath:application-plus.properties")
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 public class MyBatisPlusSpringBootTest extends BaseTest {
 
     private static AgentLogger LOGGER = AgentLogger.getLogger(MyBatisPlusSpringBootTest.class);
@@ -42,7 +44,7 @@ public class MyBatisPlusSpringBootTest extends BaseTest {
     @Autowired
     private DataSource dataSource;
 
-    @BeforeClass
+    @BeforeAll
     public static void setup() throws Exception {
         initMapper();
     }
