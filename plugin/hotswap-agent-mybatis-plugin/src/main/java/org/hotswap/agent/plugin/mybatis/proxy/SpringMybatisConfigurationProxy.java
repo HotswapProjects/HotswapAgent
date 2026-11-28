@@ -30,18 +30,24 @@ public class SpringMybatisConfigurationProxy {
     public static void refreshProxiedConfigurations() {
         for (SpringMybatisConfigurationProxy wrapper : proxiedConfigurations.values())
             try {
-                ConfigurationCaller.setInReload(wrapper.configuration, true);
+                ConfigurationCaller.clearLoadedResources(wrapper.configuration);
                 wrapper.refreshProxiedConfiguration();
                 SpringMapperFactoryBean.reload();
-                ConfigurationCaller.setInReload(wrapper.configuration, false);
             } catch (Exception e) {
                 e.printStackTrace();
             }
     }
 
     public void refreshProxiedConfiguration() {
-        Object newSqlSessionFactory = ReflectionHelper.invoke(this.sqlSessionFactoryBean, "buildSqlSessionFactory");
-        this.configuration = (Configuration) ReflectionHelper.get(newSqlSessionFactory, "configuration");
+        // Without a configuration set, the factory bean would build a new one, which the mapper beans do not use.
+        try {
+            if (ReflectionHelper.get(this.sqlSessionFactoryBean, "configuration") == null) {
+                ReflectionHelper.set(this.sqlSessionFactoryBean, "configuration", this.configuration);
+            }
+        } catch (IllegalArgumentException e) {
+            // MyBatis-Spring before 1.3.0 has no configuration in the factory bean
+        }
+        ReflectionHelper.invoke(this.sqlSessionFactoryBean, "buildSqlSessionFactory");
     }
 
     private Object sqlSessionFactoryBean;

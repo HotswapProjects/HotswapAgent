@@ -7,19 +7,14 @@ import org.apache.ibatis.session.Configuration;
 import org.hotswap.agent.util.ReflectionHelper;
 
 import java.util.Map;
+import java.util.Set;
 
 public class ConfigurationCaller {
     /**
-     * Sets the value of the $$ha$inReload field in the given MyBatis configuration.
-     * This field is used to determine if the configuration is in reload status.
-     *
-     * @param configuration The MyBatis configuration object to be modified.
-     * @param val           The value to set for the $$ha$inReload field. If true,
-     *                      the configuration will be marked as being in reload status.
+     * Forgets the resources loaded into the configuration, so that a reload parses each of them once again.
      */
-    public static void setInReload(Configuration configuration, boolean val) {
-        // Use ReflectionHelper to set the value of the $$ha$inReload field in the configuration object.
-        ReflectionHelper.set(configuration, MyBatisTransformers.IN_RELOAD_FIELD, val);
+    public static void clearLoadedResources(Configuration configuration) {
+        ((Set<?>) ReflectionHelper.get(configuration, "loadedResources")).clear();
     }
 
     public static boolean isMybatisObj(Configuration configuration, Class<?> clazz) {
