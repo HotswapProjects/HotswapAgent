@@ -8,8 +8,13 @@ import org.hotswap.agent.plugin.mybatisplus.entity.PlusUser;
 import org.hotswap.agent.plugin.mybatisplus.entity.PlusUser1;
 import org.hotswap.agent.plugin.mybatisplus.entity.PlusUser2;
 import org.hotswap.agent.plugin.mybatisplus.mapper.*;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 
 import java.io.File;
 import java.io.Reader;
@@ -18,13 +23,14 @@ import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 public class MyBatisPlusPluginTest extends BaseTest {
 
     private static SqlSessionFactory sqlSessionFactory;
 
-    @BeforeClass
+    @BeforeAll
     public static void setup() throws Exception {
         // create an SqlSessionFactory
         File f = Resources.getResourceAsFile("org/hotswap/agent/plugin/mybatisplus/PlusMapper1.xml");
@@ -47,7 +53,7 @@ public class MyBatisPlusPluginTest extends BaseTest {
         }
     }
 
-    @Before
+    @BeforeEach
     public void init() throws Exception {
 
         // populate in-memory database
@@ -56,7 +62,7 @@ public class MyBatisPlusPluginTest extends BaseTest {
     }
 
 
-    @AfterClass
+    @AfterAll
     public static void tearDown() throws Exception {
         swapClasses(PlusUser.class, PlusUser1.class.getName());
         swapClasses(PlusMapper.class, PlusMapper1.class.getName());
