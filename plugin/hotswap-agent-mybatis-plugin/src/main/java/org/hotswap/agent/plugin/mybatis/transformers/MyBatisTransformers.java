@@ -44,7 +44,6 @@ public class MyBatisTransformers {
     public static final String SRC_FILE_NAME_FIELD = "$$ha$srcFileName";
     public static final String REFRESH_DOCUMENT_METHOD = "$$ha$refreshDocument";
     public static final String REFRESH_METHOD = "$$ha$refresh";
-    public static final String IN_RELOAD_FIELD = "$$ha$inReload";
 
     public static final String INITIALIZED_FIELD = "$$ha$initialized";
     public static final String FACTORYBEAN_FIELD = "$$ha$factoryBean";
@@ -221,21 +220,10 @@ public class MyBatisTransformers {
     @OnClassLoadEvent(classNameRegexp = "org.apache.ibatis.session.Configuration")
     public static void patchConfiguration(CtClass ctClass, ClassPool classPool)
             throws NotFoundException, CannotCompileException {
-        CtClass booleanClass = classPool.get(boolean.class.getName());
-        CtField onReloadField = new CtField(booleanClass, IN_RELOAD_FIELD, ctClass);
-        onReloadField.setModifiers(Modifier.PUBLIC);
-        ctClass.addField(onReloadField);
-
-        // If $$ha$inReload is true, then we need to remove the old entry.
-        CtMethod isResourceLoadedMethod = ctClass.getDeclaredMethod("isResourceLoaded", new CtClass[]{
-                classPool.get(String.class.getName())
-        });
-
-        isResourceLoadedMethod.insertBefore("{\n" +
-                "if(" + IN_RELOAD_FIELD + "){\n" +
-                "this.loadedResources.remove($1);" +
-                "}\n" +
-                "}");
+        // The SqlSessionFactoryBean adds its plugins again each time it is built.
+        ctClass.getDeclaredMethod("addInterceptor").insertBefore(
+                "if (" + MyBatisRefreshCommands.class.getName() + ".reloadFlag"
+                        + " && this.interceptorChain.getInterceptors().contains($1)) { return; }");
 
         LOGGER.debug("org.apache.ibatis.session.Configuration patched.");
     }
