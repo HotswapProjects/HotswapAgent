@@ -50,12 +50,7 @@ public class SchedulerImpl implements Scheduler {
     // a redefinition, the end of which the JVM does not report, is supposed to be finished after this time
     private static final int REDEFINITION_TIMEOUT = 10000;
 
-    // 0 for no limit
-    private volatile int maxCommandThreads;
-    private final AtomicInteger commandThreads = new AtomicInteger();
     private boolean threadStartFailed;
-    // the scheduler waits on it for the next cycle
-    private final Object cycle = new Object();
 
     private final AtomicInteger redefinitionSteps = new AtomicInteger();
     private volatile long redefinitionStepFinished;
@@ -119,49 +114,41 @@ public class SchedulerImpl implements Scheduler {
      *
      * @return true if the agent should continue (false for fatal error)
      */
-    private boolean processCommands(boolean isOnClassRedefined) {
+    private boolean processCommands() {
         Long currentTime = System.currentTimeMillis();
-        boolean useOnClassRedefined = isOnClsRedefinedSupported && isOnClassRedefined;
+        // false after a thread was not started, the other commands wait for the next cycle then
+        boolean canStart = true;
         synchronized (scheduledCommands) {
-            for (Map.Entry<Command, ScheduleCommandConfig> entry : commandsToProcess()) {
+            for (Iterator<Map.Entry<Command, ScheduleCommandConfig>> it = scheduledCommands.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<Command, ScheduleCommandConfig> entry = it.next();
                 ScheduleCommandConfig config = entry.getValue();
                 Command command = entry.getKey();
 
                 // if timeout
-                if (useOnClassRedefined && config.isOnClassRedefined
+                if (config.classesRedefined
                         || config.getTime() < currentTime && !isRedefining(config, currentTime)) {
                     // command is currently running
                     if (runningCommands.contains(command)) {
                         if (config.getBehaviour().equals(DuplicateSheduleBehaviour.SKIP)) {
                             LOGGER.debug("Skipping duplicate running command {}", command);
-                            scheduledCommands.remove(command);
+                            it.remove();
                         } else if (config.getBehaviour().equals(DuplicateSheduleBehaviour.RUN_DUPLICATE)) {
-                            if (!executeCommand(command)) {
-                                break;
+                            canStart = canStart && executeCommand(command);
+                            if (canStart) {
+                                it.remove();
                             }
-                            scheduledCommands.remove(command);
                         }
                     } else {
-                        if (!executeCommand(command)) {
-                            break;
+                        canStart = canStart && executeCommand(command);
+                        if (canStart) {
+                            it.remove();
                         }
-                        scheduledCommands.remove(command);
                     }
                 }
             }
         }
 
         return true;
-    }
-
-    // with a limit of threads commands have to wait, the ones scheduled for an earlier time go first then
-    private Collection<Map.Entry<Command, ScheduleCommandConfig>> commandsToProcess() {
-        if (maxCommandThreads <= 0) {
-            return scheduledCommands.entrySet();
-        }
-        List<Map.Entry<Command, ScheduleCommandConfig>> commands = new ArrayList<>(scheduledCommands.entrySet());
-        commands.sort(Comparator.comparingLong(entry -> entry.getValue().getTime()));
-        return commands;
     }
 
     private boolean isRedefining(ScheduleCommandConfig config, long currentTime) {
@@ -173,42 +160,25 @@ public class SchedulerImpl implements Scheduler {
      * Execute this command in a separate thread.
      *
      * @param command the command to execute
-     * @return false if the command has to wait for the next cycle: the limit of threads is reached or the thread
-     * was not started
+     * @return false if the thread was not started, the command has to wait for the next cycle
      */
     private boolean executeCommand(Command command) {
-        int limit = maxCommandThreads;
-        if (limit > 0 && commandThreads.get() >= limit) {
-            return false;
-        }
-        commandThreads.incrementAndGet();
         boolean added = false;
         try {
             added = runningCommands.add(command);
             start(new CommandExecutor(command) {
                 @Override
                 public void finished() {
-                    commandThreads.decrementAndGet();
                     runningCommands.remove(command);
-                    if (maxCommandThreads > 0) {
-                        // the thread is free for the next command
-                        synchronized (cycle) {
-                            cycle.notify();
-                        }
-                    }
                 }
             });
         } catch (Throwable t) {
             // e.g. OutOfMemoryError: unable to create native thread, it must not stop the scheduler
-            commandThreads.decrementAndGet();
             if (added) {
                 runningCommands.remove(command);
             }
-            if (threadStartFailed) {
-                LOGGER.debug("Unable to start the thread of {}, the command stays scheduled", t, command);
-            } else {
-                LOGGER.error("Unable to start the thread of {}, the command stays scheduled", t, command);
-            }
+            LOGGER.log(threadStartFailed ? AgentLogger.Level.DEBUG : AgentLogger.Level.ERROR,
+                    "Unable to start the thread of {}, the command stays scheduled", t, command);
             threadStartFailed = true;
             return false;
         }
@@ -225,28 +195,25 @@ public class SchedulerImpl implements Scheduler {
     }
 
     @Override
-    public void setMaxCommandThreads(int maxCommandThreads) {
-        this.maxCommandThreads = maxCommandThreads;
-    }
-
-    @Override
     public void run() {
         runner = new Thread() {
             @Override
             public void run() {
+            boolean cycleFailed = false;
             for (; ; ) {
                 try {
-                    if (stopped || !processCommands(false))
+                    if (stopped || !processCommands())
                         break;
+                    cycleFailed = false;
                 } catch (Throwable t) {
-                    LOGGER.error("Error processing the scheduled commands, the scheduler continues", t);
+                    LOGGER.log(cycleFailed ? AgentLogger.Level.DEBUG : AgentLogger.Level.ERROR,
+                            "Error processing the scheduled commands, the scheduler continues", t);
+                    cycleFailed = true;
                 }
 
-                // wait for 100 ms, or for a thread of a finished command
+                // wait for 100 ms
                 try {
-                    synchronized (cycle) {
-                        cycle.wait(100);
-                    }
+                    sleep(100);
                 } catch (InterruptedException e) {
                     break;
                 }
@@ -281,7 +248,14 @@ public class SchedulerImpl implements Scheduler {
     public void onClassesRedefined() {
         redefinitionReported = true;
         redefinitionEndExpected = 0;
-        processCommands(true);
+        if (isOnClsRedefinedSupported) {
+            synchronized (scheduledCommands) {
+                for (ScheduleCommandConfig config : scheduledCommands.values()) {
+                    config.classesRedefined = config.isOnClassRedefined;
+                }
+            }
+        }
+        processCommands();
     }
 
     private static class ScheduleCommandConfig {
@@ -295,6 +269,9 @@ public class SchedulerImpl implements Scheduler {
 
         // could be called after class redefinition
         boolean isOnClassRedefined;
+
+        // the end of the redefinition was reported, the command does not wait for its time any more
+        boolean classesRedefined;
 
         private ScheduleCommandConfig(int timeout, DuplicateSheduleBehaviour behaviour, boolean isOnClassRedefined)
         {
