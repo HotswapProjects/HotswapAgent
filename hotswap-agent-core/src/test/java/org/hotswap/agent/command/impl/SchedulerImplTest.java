@@ -18,6 +18,7 @@
  */
 package org.hotswap.agent.command.impl;
 
+import org.hotswap.agent.command.Command;
 import org.hotswap.agent.command.CommandExecutionListener;
 import org.hotswap.agent.command.ReflectionCommand;
 import org.hotswap.agent.command.Scheduler;
@@ -27,9 +28,15 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static junit.framework.TestCase.assertTrue;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 
@@ -105,5 +112,182 @@ public class SchedulerImplTest {
 
         scheduler.onClassesRedefined();
         assertTrue("Command not executed after the redefinition", WaitHelper.waitForResult(resultHolder));
+    }
+
+    @Test
+    public void commandThreadsAreLimited() throws Exception {
+        final AtomicInteger running = new AtomicInteger();
+        final AtomicInteger maxRunning = new AtomicInteger();
+        final AtomicInteger executed = new AtomicInteger();
+        scheduler.setMaxCommandThreads(2);
+        for (int i = 0; i < 6; i++) {
+            scheduler.scheduleCommand(new Command() {
+                @Override
+                public void executeCommand() {
+                    maxRunning.accumulateAndGet(running.incrementAndGet(), Math::max);
+                    try {
+                        Thread.sleep(200);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    running.decrementAndGet();
+                    executed.incrementAndGet();
+                }
+            }, 0);
+        }
+
+        assertTrue("Not all commands executed", WaitHelper.waitForCommand(new WaitHelper.Command() {
+            @Override
+            public boolean result() {
+                return executed.get() == 6;
+            }
+        }, 5000));
+        assertEquals(2, maxRunning.get());
+    }
+
+    @Test
+    public void waitingCommandsAreExecutedInTheOrderOfTheirTime() throws Exception {
+        final List<Integer> executed = Collections.synchronizedList(new ArrayList<Integer>());
+        scheduler.setMaxCommandThreads(1);
+        // holds the only thread until the other commands are due
+        scheduler.scheduleCommand(new Command() {
+            @Override
+            public void executeCommand() {
+                try {
+                    Thread.sleep(700);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }, 0);
+        Thread.sleep(200);
+        for (final int timeout : new int[] {300, 200, 100, 0}) {
+            scheduler.scheduleCommand(new Command() {
+                @Override
+                public void executeCommand() {
+                    executed.add(timeout);
+                }
+            }, timeout);
+        }
+
+        assertTrue("Not all commands executed", WaitHelper.waitForCommand(new WaitHelper.Command() {
+            @Override
+            public boolean result() {
+                return executed.size() == 4;
+            }
+        }, 5000));
+        assertEquals(Arrays.asList(0, 100, 200, 300), executed);
+    }
+
+    @Test
+    public void waitingCommandIsExecutedAfterClassesRedefinedWithoutItsTimeout() throws Exception {
+        scheduler.stop();
+        scheduler = new SchedulerImpl(true);
+        scheduler.setMaxCommandThreads(1);
+        scheduler.run();
+        final WaitHelper.ResultHolder resultHolder = new WaitHelper.ResultHolder();
+        command.setCommandExecutionListener(result -> resultHolder.result = true);
+        // holds the only thread when the end of the redefinition is reported
+        scheduler.scheduleCommand(new NamedCommand("running", 600, new ArrayList<String>()), 0);
+        Thread.sleep(200);
+
+        scheduler.scheduleCommandOnClassesRedefinedOrTimeout(command, 3000);
+        scheduler.onClassesRedefined();
+
+        assertTrue("Command waited for its timeout", WaitHelper.waitForResult(resultHolder, 2000));
+    }
+
+    @Test
+    public void duplicateOfRunningCommandIsSkippedWhenNoThreadIsFree() throws Exception {
+        final List<String> executed = Collections.synchronizedList(new ArrayList<String>());
+        scheduler.setMaxCommandThreads(1);
+        scheduler.scheduleCommand(new NamedCommand("running", 700, executed), 0);
+        Thread.sleep(200);
+        // waits for the thread and is processed before the duplicate
+        scheduler.scheduleCommand(new NamedCommand("waiting", 0, executed), 0);
+        scheduler.scheduleCommand(new NamedCommand("running", 0, executed), 100, Scheduler.DuplicateSheduleBehaviour.SKIP);
+
+        assertTrue("Waiting command not executed", WaitHelper.waitForCommand(new WaitHelper.Command() {
+            @Override
+            public boolean result() {
+                return executed.contains("waiting");
+            }
+        }, 5000));
+        Thread.sleep(300);
+        assertEquals(Arrays.asList("running", "waiting"), executed);
+    }
+
+    @Test
+    public void commandIsExecutedAfterItsThreadFailedToStart() throws Exception {
+        final AtomicInteger failures = new AtomicInteger(2);
+        runSchedulerFailingToStartThreads(false, failures);
+        final WaitHelper.ResultHolder resultHolder = new WaitHelper.ResultHolder();
+        command.setCommandExecutionListener(result -> resultHolder.result = true);
+
+        scheduler.scheduleCommand(command, 0);
+
+        assertTrue("Command not executed", WaitHelper.waitForResult(resultHolder, 5000));
+        assertTrue("The thread did not fail to start", failures.get() < 0);
+    }
+
+    @Test
+    public void commandDoesNotWaitForTimeoutAfterItsThreadFailedToStartOnClassesRedefined() throws Exception {
+        final AtomicInteger failures = new AtomicInteger(1);
+        runSchedulerFailingToStartThreads(true, failures);
+        final WaitHelper.ResultHolder resultHolder = new WaitHelper.ResultHolder();
+        command.setCommandExecutionListener(result -> resultHolder.result = true);
+
+        scheduler.scheduleCommandOnClassesRedefinedOrTimeout(command, 3000);
+        scheduler.onClassesRedefined();
+
+        assertTrue("The thread did not fail to start", failures.get() < 1);
+        assertTrue("Command waited for its timeout", WaitHelper.waitForResult(resultHolder, 1000));
+    }
+
+    private void runSchedulerFailingToStartThreads(boolean isOnClsRedefinedSupported, final AtomicInteger failures) {
+        scheduler.stop();
+        scheduler = new SchedulerImpl(isOnClsRedefinedSupported) {
+            @Override
+            void start(CommandExecutor executor) {
+                if (failures.getAndDecrement() > 0) {
+                    throw new OutOfMemoryError("unable to create native thread");
+                }
+                super.start(executor);
+            }
+        };
+        scheduler.run();
+    }
+
+    // equal to the commands of the same name
+    private static class NamedCommand implements Command {
+        final String name;
+        final int sleep;
+        final List<String> executed;
+
+        NamedCommand(String name, int sleep, List<String> executed) {
+            this.name = name;
+            this.sleep = sleep;
+            this.executed = executed;
+        }
+
+        @Override
+        public void executeCommand() {
+            try {
+                Thread.sleep(sleep);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            executed.add(name);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof NamedCommand && name.equals(((NamedCommand) o).name);
+        }
+
+        @Override
+        public int hashCode() {
+            return name.hashCode();
+        }
     }
 }
