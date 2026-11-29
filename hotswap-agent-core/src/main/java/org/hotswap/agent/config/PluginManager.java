@@ -323,6 +323,7 @@ public class PluginManager {
             }
             ClassDefinition[] definitions = new ClassDefinition[reloadMap.size()];
             String[] classNames = new String[reloadMap.size()];
+            boolean redefined = false;
             int i = 0;
             for (Map.Entry<Class<?>, byte[]> entry : reloadMap.entrySet()) {
                 classNames[i] = entry.getKey().getName();
@@ -334,11 +335,16 @@ public class PluginManager {
                     scheduler.onRedefinitionStepStarted();
                     try {
                         instrumentation.redefineClasses(definitions);
+                        redefined = true;
                     } finally {
                         scheduler.onRedefinitionStepFinished();
+                        if (!redefined) {
+                            hotswapTransformer.getStaticInitializers().rejected(reloadMap.keySet());
+                        }
                     }
                     // under the lock, so that another hotswap of the same class cannot finish in between
                     hotswapTransformer.getRedefinedClasses().redefined(reloadMap);
+                    hotswapTransformer.getStaticInitializers().redefined(reloadMap.keySet());
                 }
                 LOGGER.debug("... reloaded classes {} (autoHotswap)", Arrays.toString(classNames));
             } catch (Exception e) {

@@ -23,8 +23,12 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 
+import org.hotswap.agent.annotation.ClassInitVersion;
 import org.hotswap.agent.annotation.LoadEvent;
 import org.hotswap.agent.annotation.OnClassLoadEvent;
 import org.hotswap.agent.annotation.Plugin;
@@ -37,9 +41,17 @@ import org.hotswap.agent.javassist.CtField;
 import org.hotswap.agent.javassist.CtMethod;
 import org.hotswap.agent.javassist.Modifier;
 import org.hotswap.agent.javassist.NotFoundException;
+import org.hotswap.agent.javassist.bytecode.AnnotationsAttribute;
+import org.hotswap.agent.javassist.bytecode.ConstPool;
+import org.hotswap.agent.javassist.bytecode.annotation.Annotation;
+import org.hotswap.agent.javassist.bytecode.annotation.LongMemberValue;
 import org.hotswap.agent.javassist.expr.ExprEditor;
 import org.hotswap.agent.javassist.expr.FieldAccess;
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.util.clinit.StaticInitializer;
+import org.hotswap.agent.util.clinit.StaticInitializer.Difference;
+import org.hotswap.agent.util.clinit.StaticInitializerRegistry;
+import org.hotswap.agent.util.clinit.StaticInitializerRegistry.Change;
 
 /**
  * ClassInitPlugin initializes static (class) variables after class redefinition. Initializes new enumeration values.
@@ -59,9 +71,23 @@ public class ClassInitPlugin {
 
     @OnClassLoadEvent(classNameRegexp = ".*", events = LoadEvent.REDEFINE)
     public static void patch(final CtClass ctClass, final ClassLoader classLoader, final Class<?> originalClass) throws IOException, CannotCompileException, NotFoundException {
+        boolean scheduled = false;
+        try {
+            scheduled = doPatch(ctClass, classLoader, originalClass);
+        } finally {
+            if (!scheduled) {
+                reloadFlag = false;
+            }
+        }
+    }
+
+    /**
+     * @return true if a command, which resets the reloadFlag, is scheduled
+     */
+    private static boolean doPatch(final CtClass ctClass, final ClassLoader classLoader, final Class<?> originalClass) throws CannotCompileException {
 
         if (isSyntheticClass(originalClass)) {
-            return;
+            return false;
         }
 
         final String className = ctClass.getName();
@@ -78,87 +104,209 @@ public class ClassInitPlugin {
             LOGGER.debug("Enum order changed for {} -> will reinitialize enum constant fields.", className);
         }
 
+        StaticInitializerRegistry registry = PluginManager.getInstance().getHotswapTransformer().getStaticInitializers();
+        Change change = registry.getChange(originalClass);
+        Difference difference = change != null && change.getBefore() != null
+                ? compare(change, ctClass, originalClass, enumReordered) : null;
+
         CtConstructor clinit = ctClass.getClassInitializer();
 
-        if (clinit != null) {
-            LOGGER.debug("Adding " + HOTSWAP_AGENT_CLINIT_METHOD + " to class: {}", className);
-            CtConstructor haClinit = new CtConstructor(clinit, ctClass, null);
-            haClinit.getMethodInfo().setName(HOTSWAP_AGENT_CLINIT_METHOD);
-            haClinit.setModifiers(Modifier.PUBLIC | Modifier.STATIC);
-            ctClass.addConstructor(haClinit);
+        if (clinit == null) {
+            String report = report(className, difference);
+            if (change != null && report != null) {
+                change.setOnRedefined(() -> LOGGER.reload(report));
+            }
+            return false;
+        }
 
-            final boolean reinitializeStatics[] = new boolean[] { false };
+        LOGGER.debug("Adding " + HOTSWAP_AGENT_CLINIT_METHOD + " to class: {}", className);
+        CtConstructor haClinit = new CtConstructor(clinit, ctClass, null);
+        haClinit.getMethodInfo().setName(HOTSWAP_AGENT_CLINIT_METHOD);
+        haClinit.setModifiers(Modifier.PUBLIC | Modifier.STATIC);
+        ctClass.addConstructor(haClinit);
 
-            haClinit.instrument(
-                new ExprEditor() {
-                    public void edit(FieldAccess f) throws CannotCompileException {
-                        try {
-                            if (f.isStatic() && f.isWriter()) {
-                                Field originalField = null;
-                                try {
-                                    originalField = originalClass.getDeclaredField(f.getFieldName());
-                                } catch (NoSuchFieldException e) {
-                                    LOGGER.debug("New field will be initialized {}", f.getFieldName());
-                                    reinitializeStatics[0] = true;
-                                }
-                                if (originalField != null) {
-                                    // Enum class contains an array field, in javac it's name starts with $VALUES,
-                                    // in eclipse compiler starts with ENUM$VALUES
-                                    if (originalClass.isEnum() && f.getSignature().startsWith("[L")
-                                            && (f.getFieldName().startsWith("$VALUES")
-                                                || f.getFieldName().startsWith("ENUM$VALUES"))) {
-                                        if (reinitializeStatics[0]) {
-                                            LOGGER.debug("New field will be initialized {}", f.getFieldName());
-                                        } else {
-                                            if (enumReordered) {
-                                                reinitializeStatics[0] = true;
-                                            } else {
-                                                reinitializeStatics[0] = checkOldEnumValues(ctClass, originalClass);
-                                            }
-                                        }
+        final boolean reinitializeStatics[] = new boolean[] { false };
+
+        haClinit.instrument(
+            new ExprEditor() {
+                public void edit(FieldAccess f) throws CannotCompileException {
+                    try {
+                        if (f.isStatic() && f.isWriter()) {
+                            Field originalField = null;
+                            try {
+                                originalField = originalClass.getDeclaredField(f.getFieldName());
+                            } catch (NoSuchFieldException e) {
+                                LOGGER.debug("New field will be initialized {}", f.getFieldName());
+                                reinitializeStatics[0] = true;
+                            }
+                            if (originalField != null) {
+                                // Enum class contains an array field, in javac it's name starts with $VALUES,
+                                // in eclipse compiler starts with ENUM$VALUES
+                                if (originalClass.isEnum() && f.getSignature().startsWith("[L")
+                                        && (f.getFieldName().startsWith("$VALUES")
+                                            || f.getFieldName().startsWith("ENUM$VALUES"))) {
+                                    if (reinitializeStatics[0]) {
+                                        LOGGER.debug("New field will be initialized {}", f.getFieldName());
                                     } else {
-                                        if (!originalField.isEnumConstant() || !enumReordered) {
-                                            LOGGER.debug("Skipping old field {}", f.getFieldName());
-                                            f.replace("{}");
+                                        if (enumReordered) {
+                                            reinitializeStatics[0] = true;
+                                        } else {
+                                            reinitializeStatics[0] = checkOldEnumValues(ctClass, originalClass);
                                         }
+                                    }
+                                } else {
+                                    if (!originalField.isEnumConstant() || !enumReordered) {
+                                        LOGGER.debug("Skipping old field {}", f.getFieldName());
+                                        f.replace("{}");
                                     }
                                 }
                             }
-                        } catch (Exception e) {
-                            LOGGER.error("Patching " + HOTSWAP_AGENT_CLINIT_METHOD + " method failed.", e);
                         }
+                    } catch (Exception e) {
+                        LOGGER.error("Patching " + HOTSWAP_AGENT_CLINIT_METHOD + " method failed.", e);
                     }
-
                 }
-            );
 
-            if (reinitializeStatics[0]) {
-                PluginManager.getInstance().getScheduler().scheduleCommandOnClassesRedefinedOrTimeout(new Command() {
-                    @Override
-                    public void executeCommand() {
-                        try {
-                            Class<?> clazz = classLoader.loadClass(className);
-                            Method m = clazz.getDeclaredMethod(HOTSWAP_AGENT_CLINIT_METHOD, new Class[] {});
-                            if (m != null) {
-                                m.setAccessible(true);
-                                m.invoke(null, new Object[] {});
-                                LOGGER.debug("Initializer {} invoked for class {}", HOTSWAP_AGENT_CLINIT_METHOD, className);
-                            } else {
-                                LOGGER.error("Class initializer {} not found", HOTSWAP_AGENT_CLINIT_METHOD);
-                            }
-                        } catch (Exception e) {
-                            LOGGER.error("Error initializing redefined class {}", e, className);
-                        } finally {
-                            reloadFlag = false;
-                        }
+            }
+        );
+
+        long version = change != null ? change.getVersion() : StaticInitializerRegistry.nextVersion();
+        addVersion(haClinit, version);
+        if (change != null) {
+            change.setMarked();
+        }
+
+        if (!reinitializeStatics[0] && change == null) {
+            return false;
+        }
+        PluginManager.getInstance().getScheduler().scheduleCommandOnClassesRedefinedOrTimeout(
+                new InitCommand(classLoader, className, version, reinitializeStatics[0], change, report(className, difference)), 150);
+                // Hack : init must be called after dependant class redefinition. Since the class can
+                // be proxied, the class init must be scheduled after proxy redefinition. Currently proxy
+                // redefinition (in ProxyPlugin) is scheduled with 100ms delay, therefore we use delay 150ms.
+        return true;
+    }
+
+    /**
+     * Runs when the class should be redefined already.
+     */
+    private static class InitCommand implements Command {
+        private final ClassLoader classLoader;
+        private final String className;
+        private final long version;
+        private final boolean initialize;
+        private final Change change;
+        private final String report;
+
+        InitCommand(ClassLoader classLoader, String className, long version, boolean initialize, Change change, String report) {
+            this.classLoader = classLoader;
+            this.className = className;
+            this.version = version;
+            this.initialize = initialize;
+            this.change = change;
+            this.report = report;
+        }
+
+        @Override
+        public void executeCommand() {
+            try {
+                Class<?> clazz = classLoader.loadClass(className);
+                Method m;
+                try {
+                    m = clazz.getDeclaredMethod(HOTSWAP_AGENT_CLINIT_METHOD, new Class[] {});
+                } catch (NoSuchMethodException e) {
+                    LOGGER.debug("Class {} was not redefined, its static fields are not initialized", className);
+                    return;
+                }
+                long current = currentVersion(m);
+                if (current != UNKNOWN_VERSION && current < version) {
+                    LOGGER.debug("Class {} was not redefined, its static fields are not initialized", className);
+                    return;
+                }
+                StaticInitializerRegistry registry = PluginManager.getInstance().getHotswapTransformer().getStaticInitializers();
+                if (initialize) {
+                    m.setAccessible(true);
+                    m.invoke(null, new Object[] {});
+                    LOGGER.debug("Initializer {} invoked for class {}", HOTSWAP_AGENT_CLINIT_METHOD, className);
+                }
+                if (change != null) {
+                    if (current == version) {
+                        registry.applied(classLoader, className, change);
+                    } else if (current == UNKNOWN_VERSION) {
+                        registry.discard(classLoader, className, change);
                     }
-                }, 150); // Hack : init must be called after dependant class redefinition. Since the class can
-                         // be proxied, the class init must be scheduled after proxy redefinition. Currently proxy
-                         // redefinition (in ProxyPlugin) is scheduled with 100ms delay, therefore we use delay 150ms.
-            } else {
+                }
+                // otherwise redefined again meanwhile, that redefinition reports both changes
+                if (report != null && current == version) {
+                    LOGGER.reload(report);
+                }
+            } catch (Exception e) {
+                LOGGER.error("Error initializing redefined class {}", e, className);
+            } finally {
                 reloadFlag = false;
             }
         }
+    }
+
+    private static final long UNKNOWN_VERSION = -1;
+
+    private static void addVersion(CtConstructor haClinit, long version) {
+        ConstPool constPool = haClinit.getMethodInfo().getConstPool();
+        Annotation annotation = new Annotation(ClassInitVersion.class.getName(), constPool);
+        annotation.addMemberValue("value", new LongMemberValue(version, constPool));
+        AnnotationsAttribute attribute = new AnnotationsAttribute(constPool, AnnotationsAttribute.visibleTag);
+        attribute.addAnnotation(annotation);
+        haClinit.getMethodInfo().addAttribute(attribute);
+    }
+
+    /**
+     * @return version of the class or UNKNOWN_VERSION, e.g. when its class loader does not see the annotation
+     */
+    private static long currentVersion(Method method) {
+        try {
+            ClassInitVersion version = method.getAnnotation(ClassInitVersion.class);
+            return version != null ? version.value() : UNKNOWN_VERSION;
+        } catch (LinkageError e) {
+            return UNKNOWN_VERSION;
+        }
+    }
+
+    private static Difference compare(Change change, CtClass ctClass, Class<?> originalClass, boolean enumReordered) {
+        Set<String> declared = new HashSet<>();
+        Set<String> existing = new HashSet<>();
+        for (CtField field : ctClass.getDeclaredFields()) {
+            if (Modifier.isStatic(field.getModifiers())) {
+                declared.add(field.getName());
+                try {
+                    originalClass.getDeclaredField(field.getName());
+                    existing.add(field.getName());
+                } catch (NoSuchFieldException e) {
+                    // added
+                }
+            }
+        }
+        Difference difference = StaticInitializer.compare(change.getBefore(), change.getAfter(), existing, declared);
+        if (enumReordered) {
+            // the constants are created again
+            difference.getRestart().removeAll(change.getAfter().getEnumConstants());
+        }
+        return difference;
+    }
+
+    private static String report(String className, Difference difference) {
+        if (difference == null || difference.isEmpty()) {
+            return null;
+        }
+        Set<String> restart = new TreeSet<>(difference.getRestart());
+        restart.addAll(difference.getChanged());
+        StringBuilder report = new StringBuilder("Static initializer of class ").append(className).append(" changed");
+        if (restart.isEmpty()) {
+            report.append(" outside of the initializers of fields");
+        } else {
+            report.append(", fields not reinitialized: ").append(restart);
+        }
+        report.append(". Restart is recommended.");
+        return report.toString();
     }
 
     private static boolean checkOldEnumValues(CtClass ctClass, Class<?> originalClass) {
