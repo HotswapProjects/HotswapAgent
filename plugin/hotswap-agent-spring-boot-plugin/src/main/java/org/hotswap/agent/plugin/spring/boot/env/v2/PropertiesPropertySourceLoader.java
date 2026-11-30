@@ -24,6 +24,7 @@ import org.hotswap.agent.plugin.spring.boot.env.ListPropertySourceReloader;
 import org.hotswap.agent.util.ReflectionHelper;
 import org.springframework.core.io.Resource;
 
+import java.nio.charset.Charset;
 import java.util.List;
 import java.util.Map;
 
@@ -34,6 +35,8 @@ public class PropertiesPropertySourceLoader extends BasePropertiesPropertySource
 
     private org.springframework.boot.env.PropertiesPropertySourceLoader propertiesPropertySourceLoader;
     private Resource resource;
+    private boolean withEncoding;
+    private Charset encoding;
 
 
     public PropertiesPropertySourceLoader(
@@ -45,11 +48,26 @@ public class PropertiesPropertySourceLoader extends BasePropertiesPropertySource
     }
 
     /**
+     * Spring Boot 4.1+, the encoding may be null
+     */
+    public PropertiesPropertySourceLoader(
+        org.springframework.boot.env.PropertiesPropertySourceLoader propertiesPropertySourceLoader,
+                                               String name, Resource resource, Charset encoding) {
+        this(propertiesPropertySourceLoader, name, resource);
+        this.withEncoding = true;
+        this.encoding = encoding;
+    }
+
+    /**
      * spring boot 2.x higher version
      *
      * @return
      */
     protected List<Map<String, ?>> doLoad() {
+        if (withEncoding) {
+            return (List<Map<String, ?>>) ReflectionHelper.invoke(propertiesPropertySourceLoader, org.springframework.boot.env.PropertiesPropertySourceLoader.class,
+                    "loadProperties", new Class[]{Resource.class, Charset.class}, resource, encoding);
+        }
         return (List<Map<String, ?>>) ReflectionHelper.invoke(propertiesPropertySourceLoader, org.springframework.boot.env.PropertiesPropertySourceLoader.class,
                 "loadProperties", new Class[]{Resource.class}, resource);
     }
