@@ -77,7 +77,29 @@ Changed initializers
 The plugin compares `<clinit>` of the new version of a class with the previous one. If the initializer of a surviving
 field changed, or a `static {}` block did, a message is logged (one line per class, level RELOAD) that the fields were
 not reinitialized and restart is recommended. Nothing is logged when only fields were added or removed, or `<clinit>` did
-not change. What to do with the changed fields is set by the property `classInit.staticFields`.
+not change. What to do with the changed fields is set by the property `classInit.staticFields`:
+
+* `new` (default) - they keep their values, only the message is logged.
+* `changed` - surviving fields with a changed initializer are initialized, and the code of the other fields does not run
+  at all. Nothing is initialized, and restart is recommended, when code that cannot be assigned to a field changed.
+  Neither is a field used in such code, or any field if such code uses the class itself (calls its method, its nested
+  class, `Foo.class`, a lambda), even if the code did not change: initialized alone, the field could lose what the code did
+  with it. The initializer of a field that reads a reinitialized one is not run, the message names such fields. When
+  the initializer was removed, the field keeps its value. `static {}` blocks do not run again when a field is added,
+  unless they write to it or use added fields only.
+* `all` - all static fields are initialized on every redefinition and all the code of `<clinit>` runs, whether it changed or
+  not.
+
+With `changed` and `all`, enumeration constants are added, removed and reordered as described above, and the constructors
+of the kept ones do not run again. Only when the constants changed, `changed` runs the static blocks of the enumeration
+as well, e.g. to fill a map of the constants.
+
+A class that is loaded but not initialized yet is initialized by the JVM first, its fields may then be initialized twice.
+
+#### static final fields and JIT
+JBR allows `$$ha$clinit` to write `static final` fields. A field written outside of `<clinit>` is not taken for a constant by
+the JIT (see `has_initialized_final_update` in HotSpot), and all compiled code is flushed by the redefinition, so compiled
+methods use the new value (tested with JBR 25).
 
 `<clinit>` is cut to statements. A statement that evaluates an expression and stores it to one static field is
 the initializer of the field. Other code (side effects, loops, `if`, `try`, local variables, `a = b = value`) cannot be

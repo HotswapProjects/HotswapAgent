@@ -23,8 +23,12 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -33,6 +37,7 @@ import org.hotswap.agent.annotation.LoadEvent;
 import org.hotswap.agent.annotation.OnClassLoadEvent;
 import org.hotswap.agent.annotation.Plugin;
 import org.hotswap.agent.command.Command;
+import org.hotswap.agent.config.PluginConfiguration;
 import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.javassist.CannotCompileException;
 import org.hotswap.agent.javassist.CtClass;
@@ -42,6 +47,7 @@ import org.hotswap.agent.javassist.CtMethod;
 import org.hotswap.agent.javassist.Modifier;
 import org.hotswap.agent.javassist.NotFoundException;
 import org.hotswap.agent.javassist.bytecode.AnnotationsAttribute;
+import org.hotswap.agent.javassist.bytecode.BadBytecode;
 import org.hotswap.agent.javassist.bytecode.ConstPool;
 import org.hotswap.agent.javassist.bytecode.annotation.Annotation;
 import org.hotswap.agent.javassist.bytecode.annotation.LongMemberValue;
@@ -50,6 +56,7 @@ import org.hotswap.agent.javassist.expr.FieldAccess;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.util.clinit.StaticInitializer;
 import org.hotswap.agent.util.clinit.StaticInitializer.Difference;
+import org.hotswap.agent.util.clinit.StaticInitializer.Statement;
 import org.hotswap.agent.util.clinit.StaticInitializerRegistry;
 import org.hotswap.agent.util.clinit.StaticInitializerRegistry.Change;
 
@@ -66,6 +73,20 @@ public class ClassInitPlugin {
     private static AgentLogger LOGGER = AgentLogger.getLogger(ClassInitPlugin.class);
 
     private static final String HOTSWAP_AGENT_CLINIT_METHOD = "$$ha$clinit";
+
+    private static final String STATIC_FIELDS_PROPERTY = "classInit.staticFields";
+
+    /**
+     * Which static fields are initialized after redefinition, in addition to what follows from a changed enum.
+     */
+    private enum StaticFields {
+        // added fields
+        NEW,
+        // added fields and fields with a changed initializer
+        CHANGED,
+        // all fields
+        ALL
+    }
 
     public static boolean reloadFlag;
 
@@ -112,7 +133,7 @@ public class ClassInitPlugin {
         CtConstructor clinit = ctClass.getClassInitializer();
 
         if (clinit == null) {
-            String report = report(className, difference);
+            String report = report(className, difference, Collections.<String>emptySet(), Collections.<String>emptySet(), false);
             if (change != null && report != null) {
                 change.setOnRedefined(() -> LOGGER.reload(report));
             }
@@ -125,13 +146,33 @@ public class ClassInitPlugin {
         haClinit.setModifiers(Modifier.PUBLIC | Modifier.STATIC);
         ctClass.addConstructor(haClinit);
 
-        final boolean reinitializeStatics[] = new boolean[] { false };
+        final StaticFields mode = staticFields(classLoader);
+        final boolean all = mode == StaticFields.ALL;
+        // all runs also the code which writes no field
+        final boolean reinitializeStatics[] = new boolean[] { all };
+        final Set<String> reinitialized = new TreeSet<>();
+        // a write to a field of another class is taken for an added field, which is kept where nothing new is asked for
+        final boolean foreignFields = mode == StaticFields.NEW
+                || mode == StaticFields.CHANGED && change != null && difference == null;
+        // null if not understood
+        final StaticInitializer code = mode != StaticFields.NEW ? parse(ctClass, haClinit) : null;
+        if (mode == StaticFields.CHANGED && difference != null && code != null) {
+            for (String field : difference.getChanged()) {
+                // the code may be changed by a plugin
+                if (!code.isEnumField(field) && code.isInitializerOf(field)) {
+                    reinitialized.add(field);
+                }
+            }
+            removeUnchanged(code, ctClass, originalClass, haClinit, reinitialized, enumReordered);
+        } else if (all && code != null && originalClass.isEnum()) {
+            removeKeptEnumConstants(code, ctClass, originalClass, haClinit, enumReordered);
+        }
 
         haClinit.instrument(
             new ExprEditor() {
                 public void edit(FieldAccess f) throws CannotCompileException {
                     try {
-                        if (f.isStatic() && f.isWriter()) {
+                        if (f.isStatic() && f.isWriter() && (foreignFields || f.getClassName().equals(className))) {
                             Field originalField = null;
                             try {
                                 originalField = originalClass.getDeclaredField(f.getFieldName());
@@ -139,7 +180,12 @@ public class ClassInitPlugin {
                                 LOGGER.debug("New field will be initialized {}", f.getFieldName());
                                 reinitializeStatics[0] = true;
                             }
-                            if (originalField != null) {
+                            if (originalField != null && (reinitialized.contains(f.getFieldName())
+                                    || all && (code == null || !code.isEnumField(f.getFieldName())))) {
+                                LOGGER.debug("Old field will be initialized {}", f.getFieldName());
+                                reinitialized.add(f.getFieldName());
+                                reinitializeStatics[0] = true;
+                            } else if (originalField != null) {
                                 // Enum class contains an array field, in javac it's name starts with $VALUES,
                                 // in eclipse compiler starts with ENUM$VALUES
                                 if (originalClass.isEnum() && f.getSignature().startsWith("[L")
@@ -170,6 +216,9 @@ public class ClassInitPlugin {
             }
         );
 
+        String report = change != null ? report(className, difference, reinitialized,
+                code != null && !all ? staleFields(code, reinitialized, originalClass) : Collections.<String>emptySet(), all) : null;
+
         long version = change != null ? change.getVersion() : StaticInitializerRegistry.nextVersion();
         addVersion(haClinit, version);
         if (change != null) {
@@ -180,7 +229,7 @@ public class ClassInitPlugin {
             return false;
         }
         PluginManager.getInstance().getScheduler().scheduleCommandOnClassesRedefinedOrTimeout(
-                new InitCommand(classLoader, className, version, reinitializeStatics[0], change, report(className, difference)), 150);
+                new InitCommand(classLoader, className, version, reinitializeStatics[0], change, report), 150);
                 // Hack : init must be called after dependant class redefinition. Since the class can
                 // be proxied, the class init must be scheduled after proxy redefinition. Currently proxy
                 // redefinition (in ProxyPlugin) is scheduled with 100ms delay, therefore we use delay 150ms.
@@ -293,19 +342,204 @@ public class ClassInitPlugin {
         return difference;
     }
 
-    private static String report(String className, Difference difference) {
-        if (difference == null || difference.isEmpty()) {
+    private static StaticFields staticFields(ClassLoader classLoader) {
+        PluginConfiguration configuration = PluginManager.getInstance().getPluginConfiguration(classLoader);
+        String value = configuration != null ? configuration.getProperty(STATIC_FIELDS_PROPERTY) : null;
+        if (value == null || value.trim().isEmpty()) {
+            return StaticFields.NEW;
+        }
+        try {
+            return StaticFields.valueOf(value.trim().toUpperCase(Locale.ENGLISH));
+        } catch (IllegalArgumentException e) {
+            LOGGER.warning("Unknown value '{}' of {}, using 'new'. Available values are new, changed, all.", value, STATIC_FIELDS_PROPERTY);
+            return StaticFields.NEW;
+        }
+    }
+
+    private static StaticInitializer parse(CtClass ctClass, CtConstructor haClinit) {
+        try {
+            return StaticInitializer.parse(ctClass.getClassFile2(), haClinit.getMethodInfo2());
+        } catch (Exception e) {
+            LOGGER.debug("Static initializer of {} is not understood.", e, ctClass.getName());
+            return null;
+        }
+    }
+
+    /**
+     * Remove the code of unchanged fields, the whole expressions, and the side effects. Left is the code of the added and
+     * the reinitialized fields, and code from which an added field cannot be separated.
+     * <p>
+     * When the constants of an enum change, the added ones and the code outside of the initializers of fields are left.
+     */
+    private static void removeUnchanged(StaticInitializer code, CtClass ctClass, Class<?> originalClass, CtConstructor haClinit,
+                                        Set<String> reinitialized, boolean enumReordered) throws CannotCompileException {
+        Map<Integer, Boolean> addedOnly = new HashMap<>();
+        Set<Integer> writingAdded = new HashSet<>();
+        for (Statement statement : code.getStatements()) {
+            boolean touchesExisting = statement.isReachingClass();
+            boolean touchesAdded = false;
+            for (String field : statement.getWrittenFields()) {
+                if (!isDeclared(originalClass, field)) {
+                    writingAdded.add(statement.getGroup());
+                }
+            }
+            Set<String> fields = new HashSet<>(statement.getReadFields());
+            fields.addAll(statement.getWrittenFields());
+            for (String field : fields) {
+                if (isDeclared(originalClass, field)) {
+                    touchesExisting = true;
+                } else {
+                    touchesAdded = true;
+                }
+            }
+            // the statements of a group are considered together, one of them touching an added field is enough
+            int group = statement.getGroup();
+            if (touchesExisting) {
+                addedOnly.put(group, false);
+            } else if (touchesAdded) {
+                addedOnly.putIfAbsent(group, true);
+            }
+        }
+        boolean enumChanged = originalClass.isEnum() && isEnumChanged(ctClass, originalClass, enumReordered);
+        Set<Statement> removed = keptEnumConstants(code, originalClass, enumChanged, enumReordered);
+        for (Statement statement : code.getStatements()) {
+            String field = statement.getField();
+            boolean keep;
+            if (field == null) {
+                keep = enumChanged || writingAdded.contains(statement.getGroup())
+                        || Boolean.TRUE.equals(addedOnly.get(statement.getGroup()));
+            } else {
+                keep = code.isEnumField(field) || reinitialized.contains(field) || !isDeclared(originalClass, field);
+            }
+            if (!keep) {
+                removed.add(statement);
+            }
+        }
+        remove(ctClass, haClinit, removed);
+    }
+
+    private static void removeKeptEnumConstants(StaticInitializer code, CtClass ctClass, Class<?> originalClass,
+                                                CtConstructor haClinit, boolean enumReordered) throws CannotCompileException {
+        boolean enumChanged = isEnumChanged(ctClass, originalClass, enumReordered);
+        remove(ctClass, haClinit, keptEnumConstants(code, originalClass, enumChanged, enumReordered));
+    }
+
+    /**
+     * @return the code creating the constants which are kept, so that their constructors do not run again, and creating
+     * the array of the constants if it does not change
+     */
+    private static Set<Statement> keptEnumConstants(StaticInitializer code, Class<?> originalClass, boolean enumChanged,
+                                                    boolean enumReordered) {
+        Set<Statement> statements = new HashSet<>();
+        if (!originalClass.isEnum()) {
+            return statements;
+        }
+        // an argument of a constant may be evaluated by statements connected by local variables
+        Map<Integer, Set<String>> written = new HashMap<>();
+        for (Statement statement : code.getStatements()) {
+            written.computeIfAbsent(statement.getGroup(), k -> new HashSet<>()).addAll(statement.getWrittenFields());
+        }
+        for (Statement statement : code.getStatements()) {
+            boolean kept = !written.get(statement.getGroup()).isEmpty();
+            for (String field : written.get(statement.getGroup())) {
+                kept &= code.isEnumField(field) && (isEnumConstant(originalClass, field) ? !enumReordered
+                        : !enumChanged && isDeclared(originalClass, field));
+            }
+            if (kept) {
+                statements.add(statement);
+            }
+        }
+        return statements;
+    }
+
+    private static void remove(CtClass ctClass, CtConstructor haClinit, Set<Statement> statements) throws CannotCompileException {
+        try {
+            StaticInitializer.remove(haClinit.getMethodInfo(), statements);
+            haClinit.getMethodInfo().rebuildStackMapIf6(ctClass.getClassPool(), ctClass.getClassFile2());
+        } catch (BadBytecode e) {
+            throw new CannotCompileException(e);
+        }
+    }
+
+    /**
+     * @return true if enum constants were added, removed or reordered
+     */
+    private static boolean isEnumChanged(CtClass ctClass, Class<?> originalClass, boolean enumReordered) {
+        Set<String> constants = new HashSet<>();
+        for (CtField field : ctClass.getDeclaredFields()) {
+            if ((field.getModifiers() & Modifier.ENUM) != 0) {
+                constants.add(field.getName());
+            }
+        }
+        Set<String> originalConstants = new HashSet<>();
+        for (Object constant : originalClass.getEnumConstants()) {
+            originalConstants.add(((Enum<?>) constant).name());
+        }
+        return enumReordered || !constants.equals(originalConstants);
+    }
+
+    private static boolean isEnumConstant(Class<?> clazz, String field) {
+        try {
+            return clazz.getDeclaredField(field).isEnumConstant();
+        } catch (NoSuchFieldException e) {
+            return false;
+        }
+    }
+
+    /**
+     * @return existing fields which were initialized from the previous values of the reinitialized ones
+     */
+    private static Set<String> staleFields(StaticInitializer code, Set<String> reinitialized, Class<?> originalClass) {
+        Set<String> stale = new TreeSet<>();
+        for (String field : code.getReaders(reinitialized)) {
+            if (isDeclared(originalClass, field)) {
+                stale.add(field);
+            }
+        }
+        return stale;
+    }
+
+    private static boolean isDeclared(Class<?> clazz, String field) {
+        try {
+            clazz.getDeclaredField(field);
+            return true;
+        } catch (NoSuchFieldException e) {
+            return false;
+        }
+    }
+
+    /**
+     * @return one line to log or null
+     */
+    private static String report(String className, Difference difference, Set<String> reinitialized, Set<String> stale, boolean all) {
+        if (difference == null) {
+            return reinitialized.isEmpty() ? null
+                    : "Static initializer of class " + className + " redefined, fields reinitialized: " + reinitialized + ".";
+        }
+        if (difference.isEmpty() && reinitialized.isEmpty()) {
             return null;
         }
         Set<String> restart = new TreeSet<>(difference.getRestart());
         restart.addAll(difference.getChanged());
+        restart.removeAll(reinitialized);
+
         StringBuilder report = new StringBuilder("Static initializer of class ").append(className).append(" changed");
-        if (restart.isEmpty()) {
-            report.append(" outside of the initializers of fields");
-        } else {
+        if (!reinitialized.isEmpty()) {
+            report.append(", fields reinitialized: ").append(reinitialized);
+        }
+        if (!restart.isEmpty()) {
             report.append(", fields not reinitialized: ").append(restart);
         }
-        report.append(". Restart is recommended.");
+        if (!stale.isEmpty()) {
+            report.append(", fields initialized from the previous values: ").append(stale);
+        }
+        if (reinitialized.isEmpty() && restart.isEmpty()) {
+            report.append(" outside of the initializers of fields");
+        }
+        report.append('.');
+        if (!restart.isEmpty() || !stale.isEmpty() || difference.isRestChanged() && !all) {
+            report.append(" Restart is recommended.");
+        }
         return report.toString();
     }
 

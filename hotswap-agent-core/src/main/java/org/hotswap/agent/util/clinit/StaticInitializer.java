@@ -23,6 +23,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -218,15 +219,50 @@ public final class StaticInitializer {
     }
 
     /**
-     * @return true if an initializer of the field reads readField
+     * @return true if the code has an initializer of the field
      */
-    public boolean isReadBy(String readField, String field) {
+    public boolean isInitializerOf(String field) {
         for (Statement statement : statements) {
-            if (field.equals(statement.field) && statement.read.contains(readField)) {
+            if (field.equals(statement.field)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * @return other fields, the initializers of which read one of the fields
+     */
+    public Set<String> getReaders(Set<String> fields) {
+        Set<String> readers = new TreeSet<>();
+        for (Statement statement : statements) {
+            if (statement.field != null && !fields.contains(statement.field) && !Collections.disjoint(statement.read, fields)) {
+                readers.add(statement.field);
+            }
+        }
+        return readers;
+    }
+
+    /**
+     * Replace the statements of the method with NOPs. The stack map has to be rebuilt then.
+     */
+    public static void remove(MethodInfo method, Collection<Statement> removed) {
+        CodeAttribute code = method.getCodeAttribute();
+        CodeIterator it = code.iterator();
+        ExceptionTable handlers = code.getExceptionTable();
+        for (Statement statement : removed) {
+            for (int i = statement.start; i < statement.end; i++) {
+                it.writeByte(Opcode.NOP, i);
+            }
+            if (statement.end == code.getCodeLength()) {
+                it.writeByte(Opcode.RETURN, statement.end - 1);
+            }
+            for (int i = handlers.size() - 1; i >= 0; i--) {
+                if (handlers.startPc(i) >= statement.start && handlers.startPc(i) < statement.end) {
+                    handlers.remove(i);
+                }
+            }
+        }
     }
 
     /**

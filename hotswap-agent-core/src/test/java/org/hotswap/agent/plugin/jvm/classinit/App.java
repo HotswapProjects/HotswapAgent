@@ -183,7 +183,7 @@ class App implements AutoCloseable {
         Path sourceFile = Files.createTempDirectory(output.getParent(), "src").resolve("Source.java");
         write(sourceFile, "import java.util.*; import java.util.function.*; " + String.join("\n", source));
         ByteArrayOutputStream errors = new ByteArrayOutputStream();
-        int result = compiler.run(null, null, errors, "-g", "-nowarn", "-proc:none", "-d", output.toString(), sourceFile.toString());
+        int result = compiler.run(null, null, errors, "-g", "-nowarn", "-proc:none", "-cp", output.resolveSibling("classes").toString(), "-d", output.toString(), sourceFile.toString());
         assertFalse(errors.toString(), result != 0);
     }
 
