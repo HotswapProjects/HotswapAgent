@@ -19,8 +19,10 @@
 package org.hotswap.agent.plugin.spring.core;
 
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.util.ReflectionHelper;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.transaction.interceptor.AbstractFallbackTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import org.springframework.transaction.interceptor.TransactionAttribute;
 
 import java.lang.reflect.Field;
@@ -50,6 +52,23 @@ public class ResetTransactionAttributeCaches {
             }
         } catch (Exception e) {
             LOGGER.error("Failed to reset @Transactional cache", e);
+        }
+    }
+
+    /**
+     * The transaction interceptor keeps the transaction managers it has used. A reload may create a transaction
+     * manager again, e.g. with its data source, the interceptor has to ask the bean factory for it then.
+     */
+    public static void resetTransactionManagerCache(DefaultListableBeanFactory beanFactory) {
+        if (!beanFactory.containsBean("transactionAttributeSource")) {
+            return;
+        }
+        for (Object support : beanFactory.getBeansOfType(TransactionAspectSupport.class, false, false).values()) {
+            Object cache = ReflectionHelper.getNoException(support, TransactionAspectSupport.class,
+                    "transactionManagerCache");
+            if (cache instanceof Map) {
+                ((Map<?, ?>) cache).clear();
+            }
         }
     }
 }

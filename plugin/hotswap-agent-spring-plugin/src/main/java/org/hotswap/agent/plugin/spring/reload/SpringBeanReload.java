@@ -350,6 +350,8 @@ public class SpringBeanReload {
             EventListenerReload.reloadEventListeners(beanFactory, listenerBeanNames);
             // 10 reset mvc initialized, it will update the mapping of url and handler
             refreshRequestMapping();
+            // 10.1 the transaction manager may have been created again
+            ResetTransactionAttributeCaches.resetTransactionManagerCache(beanFactory);
             // 11 clear all process cache
             clearLocalCache();
 //        }
