@@ -20,6 +20,7 @@ import org.springframework.test.context.web.WebAppConfiguration;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -80,6 +81,27 @@ public class SpringMvcTest {
         swappingRule.swapClasses(SampleRestController.class, SampleRestController.class, reloadTimes++);
     }
 
+    /**
+     * https://github.com/HotswapProjects/HotswapAgent/issues/771: a reload may create the bean of the handler mapping
+     * again, e.g. a properties reload of Spring Boot. The servlet keeps the handler mapping it was initialized with.
+     */
+    @Test
+    public void changeGetMappingAfterHandlerMappingIsCreatedAgain() throws Exception {
+        mockMvc.perform(get("/hello")).andExpect(status().isOk());
+        for (String name : beanFactory.getBeanNamesForType(RequestMappingHandlerMapping.class)) {
+            ((DefaultListableBeanFactory) beanFactory).destroySingleton(name);
+            beanFactory.getBean(name);
+        }
+
+        int reloadTimes = 1;
+        swappingRule.swapClasses(SampleRestController.class, SampleRestController2.class, reloadTimes++);
+
+        mockMvc.perform(get("/hello")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/helloSwapped")).andExpect(status().isOk())
+                .andExpect(content().string("Hello World Swapped"));
+        swappingRule.swapClasses(SampleRestController.class, SampleRestController.class, reloadTimes++);
+    }
+
     @Test
     public void changeRequestMappingAndMethodBody() throws Exception {
         System.out.println("SpringMvcTest.changeRequestMappingAndMethodBody");
@@ -88,12 +110,13 @@ public class SpringMvcTest {
 
         // swap classes
         int reloadTimes = 1;
-        swappingRule.swapClasses(SampleRestController.class, SampleRestController2.class, reloadTimes);
+        swappingRule.swapClasses(SampleRestController.class, SampleRestController2.class, reloadTimes++);
 
         // make sure classes are swapped
         mockMvc.perform(get("/helloRequestMapping")).andExpect(status().isNotFound());
         mockMvc.perform(get("/helloRequestMappingSwapped")).andExpect(status().isOk())
                 .andExpect(content().string("Hello World2 Swapped"));
+        swappingRule.swapClasses(SampleRestController.class, SampleRestController.class, reloadTimes++);
     }
 
 }
