@@ -96,9 +96,18 @@ public class PropertySourceLoaderTransformer {
         throws NotFoundException, CannotCompileException {
         enhanceBasePropertySourceLoader(clazz);
 
-        CtMethod ctMethod = clazz.getDeclaredMethod("load");
-        if (ctMethod.getParameterTypes().length == 2) {
-            if (isSpringBoot2LowerVersion(clazz, classPool)) {
+        // Spring Boot 4.1+ loads the properties in load(String, Resource, Charset), load(String, Resource) calls it
+        CtMethod loadWithEncoding = getLoadWithEncoding(clazz, classPool);
+        CtMethod ctMethod = loadWithEncoding != null ? loadWithEncoding : clazz.getDeclaredMethod("load");
+        if (loadWithEncoding != null || ctMethod.getParameterTypes().length == 2) {
+            if (loadWithEncoding != null) {
+                LOGGER.debug("Patch org.springframework.boot.env.PropertiesPropertySourceLoader with the encoding");
+                ctMethod.addLocalVariable(reloadVariableName(),
+                    classPool.get("org.hotswap.agent.plugin.spring.boot.env.v2.PropertiesPropertySourceLoader"));
+                ctMethod.insertBefore(
+                    "{" + reloadVariableName() + " = new org.hotswap.agent.plugin.spring.boot.env.v2.PropertiesPropertySourceLoader($0, "
+                        + "$1, $2, $3);}");
+            } else if (isSpringBoot2LowerVersion(clazz, classPool)) {
                 LOGGER.debug(
                     "Patch org.springframework.boot.env.PropertiesPropertySourceLoader with 2 parameters and lower "
                         + "version");
@@ -163,6 +172,15 @@ public class PropertySourceLoaderTransformer {
 
     private static String reloadVariableName() {
         return "$$ha$reload";
+    }
+
+    private static CtMethod getLoadWithEncoding(CtClass clazz, ClassPool classPool) {
+        try {
+            return clazz.getDeclaredMethod("load", new CtClass[] {classPool.get("java.lang.String"),
+                classPool.get("org.springframework.core.io.Resource"), classPool.get("java.nio.charset.Charset")});
+        } catch (NotFoundException e) {
+            return null;
+        }
     }
 
     private static boolean isSpringBoot2LowerVersion(CtClass clazz, ClassPool classPool) {

@@ -131,7 +131,8 @@ public class PropertySourceTest {
                 "test-properties-l12-v2");
         assert80(test80Properties, test80Service, "ps-properties-l1", "ps-properties-l2",
                 "ps-yaml-l3", "base-properties-l4-v2", "base-yaml-l5-v2");
-        assertChangeCount(4);
+        Assert.assertEquals("base-properties-added", applicationContext.getEnvironment().getProperty("properties.added"));
+        assertChangeCount(5);
         propertiesChangeMockListener.clear();
 
 
