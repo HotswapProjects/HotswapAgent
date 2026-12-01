@@ -54,7 +54,7 @@ Initialize new static members. When a class is redefined, DCEVM copies values fr
 to the new class, but it leaves all new static members uninitialized. That applies to enumerations as well. ClassInit
 plugin fixes this issue. After redefinition all surviving static values are kept and initialization is done
 only for new static members. After redefinition of an enumeration all surviving enumeration values are kept,
-so it is guaranteed that surviving enumeration value Enum.X' is identical to value before redefinition Enum.X.
+so surviving enumeration value Enum.X' is identical to value before redefinition Enum.X (see the exception below).
 
 Known issues
 ---------------
@@ -62,6 +62,46 @@ Ordinal values of a redefined enumeration value X'.ordinal() values can be diffe
 
     X.ordinal() != X'.ordinal()
 
+* Enumeration values keep their identity only when values are appended or removed at the end, otherwise all are created
+  again.
+* With the default settings, adding a field runs the whole `<clinit>` again and only leaves out assignments to surviving
+  fields. Side effects are repeated, e.g. `static { CODES.add("C"); }` adds "C" twice.
+* Changes of constants (`static final int MAX = 10`) are not reported. The field keeps the old value, recompiled code uses
+  the new one.
+* Fields of a class loaded but not used yet may be reported needlessly or initialized twice.
+
+Changed initializers
+--------------------
+
+    static List<String> CODES = new ArrayList<>(List.of("A", "B"));        // before
+    static List<String> CODES = new ArrayList<>(List.of("A", "B", "C"));   // after
+
+The property `classInit.staticFields` sets what happens to a surviving field like this:
+
+* `new` (default) - it keeps its value, a message is logged.
+* `changed` - it is initialized again, the state it had is lost. Code of unchanged fields does not run.
+* `all` - all static fields of the class are initialized on every redefinition, side effects are repeated.
+
+Enumeration values are not created again by `changed` and `all`, except as described above.
+
+`changed` keeps the value and logs a message when it is not safe to initialize the field alone:
+
+* its code is not a single assignment (loop, `if`, `try`, local variable, `a = b = value`),
+* a `static {}` block changed,
+* a `static {}` block uses the field, or it uses the class (its method, nested class or lambda), so that it might have
+  changed the field,
+* the initializer was removed.
+
+Fields computed from a reinitialized field keep their values as well, the message names them.
+
+The change is recognized in classes loaded from a directory after the agent was started, and in other classes since their
+second redefinition. A change in a method called by the initializer is not recognized.
+
 #### Implementation notes:
-Content of '<clinit>' method is copied to '__ha_clinit'. Assignment to surviving members are removed using javassist.
-'__ha_clinit' method is called after class is redefined in JVM after timeout (100ms).
+Content of '<clinit>' method is copied to '$$ha$clinit'. Assignment to surviving members are removed using javassist.
+'$$ha$clinit' method is called after class is redefined in JVM: when JBR reports the redefinition finished, otherwise
+after timeout (150ms).
+
+Versions of `<clinit>` are compared by digests of its statements, see `StaticInitializer`. The digests are updated only after
+a successful redefinition, see `RedefinitionCounter`. JBR allows `$$ha$clinit` to write `static final` fields, compiled methods
+use the new values.
