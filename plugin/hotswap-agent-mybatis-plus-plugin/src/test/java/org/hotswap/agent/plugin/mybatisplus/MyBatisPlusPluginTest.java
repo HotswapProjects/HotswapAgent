@@ -5,7 +5,6 @@ import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.apache.ibatis.session.SqlSessionFactoryBuilder;
 import org.hotswap.agent.plugin.mybatisplus.entity.PlusUser;
-import org.hotswap.agent.plugin.mybatisplus.entity.PlusUser1;
 import org.hotswap.agent.plugin.mybatisplus.entity.PlusUser2;
 import org.hotswap.agent.plugin.mybatisplus.mapper.*;
 import org.junit.jupiter.api.AfterAll;
@@ -16,12 +15,9 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
-import java.io.File;
 import java.io.Reader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -32,9 +28,8 @@ public class MyBatisPlusPluginTest extends BaseTest {
 
     @BeforeAll
     public static void setup() throws Exception {
+        initMapper();
         // create an SqlSessionFactory
-        File f = Resources.getResourceAsFile("org/hotswap/agent/plugin/mybatisplus/PlusMapper1.xml");
-        Files.copy(f.toPath(), f.toPath().getParent().resolve("PlusMapper.xml"), StandardCopyOption.REPLACE_EXISTING);
         try (Reader reader = Resources.getResourceAsReader("org/hotswap/agent/plugin/mybatisplus/mybatis-config.xml")) {
 
             ClassLoader threadContextClassLoader = Thread.currentThread().getContextClassLoader();
@@ -64,8 +59,7 @@ public class MyBatisPlusPluginTest extends BaseTest {
 
     @AfterAll
     public static void tearDown() throws Exception {
-        swapClasses(PlusUser.class, PlusUser1.class.getName());
-        swapClasses(PlusMapper.class, PlusMapper1.class.getName());
+        restoreFirstVersions();
     }
 
 
