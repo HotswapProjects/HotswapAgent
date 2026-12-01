@@ -21,6 +21,7 @@ package org.hotswap.agent.plugin.spring.files;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.plugin.spring.SpringPlugin;
 import org.hotswap.agent.plugin.spring.core.BeanFactoryProcessor;
+import org.hotswap.agent.plugin.spring.reload.BeanFactoryAssistant;
 import org.hotswap.agent.plugin.spring.scanner.ClassPathBeanDefinitionScannerAgent;
 import org.hotswap.agent.plugin.spring.utils.ResourceUtils;
 import org.hotswap.agent.util.spring.util.ObjectUtils;
@@ -374,6 +375,10 @@ public class XmlBeanDefinitionScannerAgent {
 
     private void removeRegisteredBeanDefinitions(DefaultListableBeanFactory factory) {
         LOGGER.debug("Remove all beans defined in the XML file {} before reloading it", url.getPath());
+        BeanFactoryAssistant assistant = BeanFactoryAssistant.getBeanFactoryAssistant(factory);
+        if (assistant != null) {
+            assistant.stopLifecycleBeans(beansRegistered.keySet());
+        }
         for (String beanName : beansRegistered.keySet()) {
             try {
                 BeanFactoryProcessor.removeBeanDefinition(factory, beanName);

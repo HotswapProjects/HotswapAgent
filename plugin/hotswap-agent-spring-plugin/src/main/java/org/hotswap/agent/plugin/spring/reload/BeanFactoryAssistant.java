@@ -23,6 +23,7 @@ import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.support.AbstractAutowireCapableBeanFactory;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 
+import java.util.Collection;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -35,6 +36,7 @@ public class BeanFactoryAssistant {
     private AtomicInteger reloadTimes;
     private long lastReloadTime;
     private volatile boolean isReload = false;
+    private final LifecycleReload lifecycleReload;
 
     // keep the bean name and xml file relation for the beans which are defined in xml file and the bean contains placeholder
     Map<String, String> placeHolderXmlMapping = new ConcurrentHashMap<>();
@@ -45,6 +47,7 @@ public class BeanFactoryAssistant {
         this.beanFactory = beanFactory;
         this.reloadTimes = new AtomicInteger(0);
         this.lastReloadTime = System.currentTimeMillis();
+        this.lifecycleReload = new LifecycleReload(beanFactory);
         beanFactoryAssistants.put(beanFactory, this);
     }
 
@@ -100,6 +103,18 @@ public class BeanFactoryAssistant {
 
     public void setReload(boolean isReload) {
         this.isReload = isReload;
+    }
+
+    LifecycleReload getLifecycleReload() {
+        return lifecycleReload;
+    }
+
+    /**
+     * Called before singletons are destroyed: during a reload, stops the beans and the beans that depend on them
+     * if they are running Lifecycle beans.
+     */
+    public void stopLifecycleBeans(Collection<String> beanNames) {
+        lifecycleReload.stop(beanNames);
     }
 
     /**

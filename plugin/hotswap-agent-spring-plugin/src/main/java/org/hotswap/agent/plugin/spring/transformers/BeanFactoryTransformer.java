@@ -50,6 +50,8 @@ public class BeanFactoryTransformer {
 
         CtMethod destroySingletonMethod = clazz.getDeclaredMethod("destroySingleton",
             new CtClass[] {classPool.get(String.class.getName())});
+        destroySingletonMethod.insertBefore(
+            BeanFactoryProcessor.class.getName() + ".preProcessDestroySingleton($0, $1);");
         destroySingletonMethod.insertAfter(
             BeanFactoryProcessor.class.getName() + ".postProcessDestroySingleton($0, $1);");
     }
