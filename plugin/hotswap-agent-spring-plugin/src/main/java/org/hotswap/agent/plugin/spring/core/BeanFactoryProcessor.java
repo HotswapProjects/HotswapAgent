@@ -34,6 +34,7 @@ import org.springframework.util.StringValueResolver;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Predicate;
 
@@ -75,6 +76,20 @@ public class BeanFactoryProcessor {
         // remove embeddedValueResolvers cache in PlaceholderConfigurerSupport
         resetEmbeddedValueResolvers(beanFactory, beanName);
         beanFactory.destroySingleton(beanName);
+    }
+
+    /**
+     * invoked by @see org.hotswap.agent.plugin.spring.transformers.BeanFactoryTransformer before the singleton and
+     * the beans that depend on it are destroyed
+     */
+    public static void preProcessDestroySingleton(DefaultSingletonBeanRegistry beanFactory, String beanName) {
+        if (beanFactory instanceof ConfigurableListableBeanFactory) {
+            BeanFactoryAssistant assistant =
+                    BeanFactoryAssistant.getBeanFactoryAssistant((ConfigurableListableBeanFactory) beanFactory);
+            if (assistant != null) {
+                assistant.stopLifecycleBeans(Collections.singleton(beanName));
+            }
+        }
     }
 
     /**
