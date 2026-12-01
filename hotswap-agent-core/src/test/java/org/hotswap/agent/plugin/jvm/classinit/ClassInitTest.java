@@ -26,10 +26,17 @@ import org.hotswap.agent.plugin.hotswapper.HotSwapper;
 import org.hotswap.agent.plugin.jvm.ClassInitPlugin;
 import org.hotswap.agent.util.ReflectionHelper;
 import org.hotswap.agent.util.test.WaitHelper;
+import org.junit.BeforeClass;
+import org.junit.Test;
 
 public class ClassInitTest {
 
-    // @Test
+    @BeforeClass
+    public static void attachAgent() throws Exception {
+        AgentAttacher.attach();
+    }
+
+    @Test
     public void testStatic1() throws Exception {
         StaticTest1 o = new StaticTest1();
         ClassInitPlugin.reloadFlag = true;
@@ -45,7 +52,7 @@ public class ClassInitTest {
         assertEquals(ReflectionHelper.get(o, "obj3"), StaticTest2.obj3); // must have new value ("obj2")
     }
 
-    // @Test
+    @Test
     public void testEnumAddRemove() throws Exception {
         Enum1 enum1 = Enum1.ITEM_1;
         ClassInitPlugin.reloadFlag = true;
@@ -69,7 +76,11 @@ public class ClassInitTest {
             ordinal++;
         }
 
-        assertEquals(ReflectionHelper.get(enum1, "ITEM_1"), enum1); // new ITEM_1 is same instance like enum1
+        // ITEM_2 is replaced with ITEM_3, which is taken for a changed order: all constants are created again, ITEM_1
+        // as well. When constants are only appended, the existing ones are kept, see StaticFieldsTest.
+        Object item1 = ReflectionHelper.get(enum1, "ITEM_1");
+        assertEquals(item1, Enum1.values()[0]);
+        assertEquals("ITEM_1", ((Enum1) item1).name());
 
         boolean wasException;
         try {
@@ -90,7 +101,7 @@ public class ClassInitTest {
         assertFalse(wasException);
     }
 
-    // @Test
+    @Test
     public void testEnumRemove() throws Exception {
         ClassInitPlugin.reloadFlag = true;
 
