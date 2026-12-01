@@ -38,8 +38,10 @@ import java.util.regex.Pattern;
 
 import org.hotswap.agent.annotation.handler.PluginClassFileTransformer;
 import org.hotswap.agent.command.Scheduler;
+import org.hotswap.agent.config.PluginConfiguration;
 import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.util.clinit.StaticInitializerRegistry;
 
 /**
  * Java instrumentation transformer.
@@ -85,6 +87,7 @@ public class HotswapTransformer implements ClassFileTransformer {
 
     protected Map<ClassLoader, Boolean> seenClassLoaders = Collections.synchronizedMap(new WeakHashMap<>());
     private final RedefinedClassRegistry redefinedClasses = new RedefinedClassRegistry();
+    private final StaticInitializerRegistry staticInitializers = new StaticInitializerRegistry();
     private List<Pattern> includedClassLoaderPatterns;
     private List<Pattern> excludedClassLoaderPatterns;
     public List<Pattern> getIncludedClassLoaderPatterns() {
@@ -296,6 +299,13 @@ public class HotswapTransformer implements ClassFileTransformer {
         if (redefiningClass == null && bytes != null) {
             // after the class loader initialization, which may enable the registry
             redefinedClasses.loaded(classLoader, className, protectionDomain, bytes);
+            if (!isClassInitDisabled(classLoader)) {
+                staticInitializers.loaded(classLoader, className, protectionDomain, bytes);
+            }
+        }
+        if (redefiningClass != null && !isClassInitDisabled(classLoader)) {
+            // before the plugins, ClassInitPlugin asks for the change
+            staticInitializers.redefining(redefiningClass, bytes);
         }
 
         if(toApply.isEmpty() && pluginTransformers.isEmpty()) {
@@ -320,6 +330,11 @@ public class HotswapTransformer implements ClassFileTransformer {
            LOGGER.error("Error transforming class '" + className + "'.", t);
        }
        return bytes;
+    }
+
+    private static boolean isClassInitDisabled(ClassLoader classLoader) {
+        PluginConfiguration configuration = PluginManager.getInstance().getPluginConfiguration(classLoader);
+        return configuration != null && configuration.isDisabledPlugin("ClassInitPlugin");
     }
 
     LinkedList<PluginClassFileTransformer> reduce(final ClassLoader classLoader, List<PluginClassFileTransformer> pluginCalls, String className) {
@@ -442,5 +457,12 @@ public class HotswapTransformer implements ClassFileTransformer {
      */
     public RedefinedClassRegistry getRedefinedClasses() {
         return redefinedClasses;
+    }
+
+    /**
+     * @return the static initializers the classes are defined with, used by ClassInitPlugin
+     */
+    public StaticInitializerRegistry getStaticInitializers() {
+        return staticInitializers;
     }
 }
