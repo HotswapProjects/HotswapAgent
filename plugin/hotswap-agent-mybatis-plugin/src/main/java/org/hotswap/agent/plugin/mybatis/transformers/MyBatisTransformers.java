@@ -30,6 +30,7 @@ import org.hotswap.agent.plugin.mybatis.proxy.ConfigurationProxy;
 import org.hotswap.agent.plugin.mybatis.proxy.SpringMybatisConfigurationProxy;
 import org.hotswap.agent.plugin.mybatis.util.ClassUtils;
 import org.hotswap.agent.plugin.mybatis.util.XMLConfigBuilderUtils;
+import org.hotswap.agent.util.IOUtils;
 import org.hotswap.agent.util.PluginManagerInvoker;
 
 /**
@@ -53,13 +54,15 @@ public class MyBatisTransformers {
 
     @OnClassLoadEvent(classNameRegexp = "org.apache.ibatis.parsing.XPathParser")
     public static void patchXPathParser(CtClass ctClass, ClassPool classPool) throws NotFoundException, CannotCompileException {
+        // createDocument() reads the file name of its stream, a ChannelInputStream for a mapper location with a pattern
+        IOUtils.openChannelPackageToAgent();
         CtClass stringClass = classPool.get("java.lang.String");
         CtField sourceFileField = new CtField(stringClass, SRC_FILE_NAME_FIELD, ctClass);
         ctClass.addField(sourceFileField);
 
         CtMethod method = ctClass.getDeclaredMethod("createDocument");
         method.insertBefore("{" +
-                "this." + SRC_FILE_NAME_FIELD + " = " + org.hotswap.agent.util.IOUtils.class.getName() + ".extractFileNameFromInputSource($1);" +
+                "this." + SRC_FILE_NAME_FIELD + " = " + IOUtils.class.getName() + ".extractFileNameFromInputSource($1);" +
                 "}"
         );
         CtMethod newMethod = CtNewMethod.make(

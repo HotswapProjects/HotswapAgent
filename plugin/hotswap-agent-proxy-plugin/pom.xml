@@ -85,7 +85,6 @@
                                 --add-exports java.base/sun.security.action=ALL-UNNAMED
                                 --add-exports java.base/sun.security.util=ALL-UNNAMED
                                 --add-opens java.base/java.lang.reflect=ALL-UNNAMED
-                                --add-opens=java.base/sun.nio.ch=ALL-UNNAMED
                                 -Dblank
                                 -javaagent:${project.basedir}/../../hotswap-agent-core/target/hotswap-agent-core-${project.version}.jar
                             </argLine>
