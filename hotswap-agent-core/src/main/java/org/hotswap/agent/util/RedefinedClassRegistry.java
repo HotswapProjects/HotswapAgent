@@ -120,7 +120,10 @@ public class RedefinedClassRegistry {
         put(classLoader, className.replace('/', '.'), digest(bytecode));
     }
 
-    private static boolean isFromDirectory(ProtectionDomain protectionDomain) {
+    /**
+     * @return true if the class is loaded from a class directory
+     */
+    public static boolean isFromDirectory(ProtectionDomain protectionDomain) {
         CodeSource codeSource = protectionDomain != null ? protectionDomain.getCodeSource() : null;
         URL location = codeSource != null ? codeSource.getLocation() : null;
         return location != null && "file".equals(location.getProtocol()) && location.getPath().endsWith("/");
