@@ -27,12 +27,16 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
+import java.lang.instrument.Instrumentation;
 import java.net.URI;
 import java.net.URL;
 import java.nio.channels.FileChannel;
 import java.nio.channels.ReadableByteChannel;
+import java.util.Collections;
 
+import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.javassist.ClassPool;
+import org.hotswap.agent.javassist.bytecode.ClassFile;
 import org.hotswap.agent.logging.AgentLogger;
 import org.xml.sax.InputSource;
 
@@ -175,6 +179,7 @@ public class IOUtils {
     public static String extractFileNameFromInputStream(InputStream is) {
         try {
             if ("sun.nio.ch.ChannelInputStream".equals(is.getClass().getName())) {
+                // readable after openChannelPackageToAgent()
                 ReadableByteChannel ch = (ReadableByteChannel) ReflectionHelper.get(is, "ch");
                 return ch instanceof FileChannel ? (String) ReflectionHelper.get(ch, "path") : null;
             }
@@ -187,10 +192,40 @@ public class IOUtils {
                 }
                 is = (InputStream) ReflectionHelper.get(is, "in");
             }
-        } catch (IllegalArgumentException e) {
+        } catch (RuntimeException e) {
             LOGGER.error("extractFileNameFromInputStream() failed.", e);
         }
         return null;
+    }
+
+    /**
+     * Opens sun.nio.ch to the agent, for extractFileNameFromInputStream() to read the file of a stream of
+     * Files.newInputStream(). Java 16 and newer do not open it, and JBR opens only some other packages to the agent.
+     * The agent on the class path shares its module with the application, so the package is open to the application
+     * too: only a plugin that needs the file name calls it.
+     */
+    public static void openChannelPackageToAgent() {
+        if (ClassFile.MAJOR_VERSION < ClassFile.JAVA_9) {
+            return;
+        }
+        try {
+            Java9.openToAgent(PluginManager.getInstance().getInstrumentation(), "sun.nio.ch");
+        } catch (RuntimeException e) {
+            LOGGER.warning("Package sun.nio.ch not opened to the agent, a changed file read through "
+                    + "Files.newInputStream() may not be reloaded. Add --add-opens java.base/sun.nio.ch=ALL-UNNAMED "
+                    + "to the JVM options.", e);
+        }
+    }
+
+    /**
+     * Uses the API of Java 9, loaded only there and newer.
+     */
+    private static final class Java9 {
+        static void openToAgent(Instrumentation inst, String javaBasePackage) {
+            inst.redefineModule(Object.class.getModule(), Collections.emptySet(), Collections.emptyMap(),
+                    Collections.singletonMap(javaBasePackage, Collections.singleton(IOUtils.class.getModule())),
+                    Collections.emptySet(), Collections.emptyMap());
+        }
     }
 
     /**
@@ -205,7 +240,7 @@ public class IOUtils {
                 InputStream is = (InputStream) ReflectionHelper.get(reader, "lock");
                 return extractFileNameFromInputStream(is);
             }
-        } catch (IllegalArgumentException e) {
+        } catch (RuntimeException e) {
             LOGGER.error("extractFileNameFromReader() failed.", e);
         }
         return null;

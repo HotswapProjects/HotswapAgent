@@ -338,8 +338,7 @@
             --add-exports java.base/sun.security.action=ALL-UNNAMED
             --add-exports java.base/sun.security.util=ALL-UNNAMED
             --add-opens java.base/java.lang=ALL-UNNAMED
-            --add-opens java.base/java.lang.reflect=ALL-UNNAMED
-            --add-opens=java.base/sun.nio.ch=ALL-UNNAMED</dcevm.test.arguments>
+            --add-opens java.base/java.lang.reflect=ALL-UNNAMED</dcevm.test.arguments>
         <!-- Per-invocation escape hatch, e.g. -XX:TieredStopAtLevel=1 to dodge a JBR C2/enhanced-redefinition
              JVM crash (ciMethod.cpp guarantee(...jvmti_state_changed())) seen on some Spring versions.
              Empty by default so it doesn't affect every test run; override with -DextraTestJvmArgs=... -->
