@@ -46,6 +46,8 @@
                           <argLine>
                               -XX:+AllowEnhancedClassRedefinition
                               -XX:HotswapAgent=external
+                              -XX:+IgnoreUnrecognizedVMOptions
+                              -XX:+OptimizeCodeFlush
                               -Xlog:redefine+class*=info
                               -Dblank
                               --add-opens java.base/java.lang=ALL-UNNAMED
@@ -75,7 +77,8 @@
                       <configuration>
                           <!--This is to override argLine from surefire config in parent pom-->
                           <!-- HotswapAgent=external serves to open modules -->
-                          <argLine>-XX:HotswapAgent=external -Dblank -Xlog:redefine+class*=info</argLine>
+                          <!-- OptimizeCodeFlush (JBR 25+): a redefinition flushes only the code which depends on it. Ignored by older JBR -->
+                          <argLine>-XX:HotswapAgent=external -Dblank -Xlog:redefine+class*=info -XX:+IgnoreUnrecognizedVMOptions -XX:+OptimizeCodeFlush</argLine>
                       </configuration>
                   </plugin>
                 </plugins>
