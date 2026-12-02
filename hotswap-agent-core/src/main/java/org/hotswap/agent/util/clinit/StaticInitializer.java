@@ -224,6 +224,8 @@ public final class StaticInitializer {
     private final boolean isEnum;
     private final Pattern anonymousClass;
     private final List<Statement> statements = new ArrayList<>();
+    // computed once: asked for every statement of an enum
+    private Set<String> enumConstants;
 
     private StaticInitializer(ClassFile classFile) {
         this.classFile = classFile;
@@ -321,16 +323,20 @@ public final class StaticInitializer {
     }
 
     private Set<String> enumConstants() {
-        if (!isEnum) {
-            return Collections.emptySet();
-        }
-        Set<String> constants = new HashSet<>();
-        for (FieldInfo field : classFile.getFields()) {
-            if ((field.getAccessFlags() & AccessFlag.ENUM) != 0) {
-                constants.add(field.getName());
+        if (enumConstants == null) {
+            if (!isEnum) {
+                enumConstants = Collections.emptySet();
+            } else {
+                Set<String> constants = new HashSet<>();
+                for (FieldInfo field : classFile.getFields()) {
+                    if ((field.getAccessFlags() & AccessFlag.ENUM) != 0) {
+                        constants.add(field.getName());
+                    }
+                }
+                enumConstants = constants;
             }
         }
-        return constants;
+        return enumConstants;
     }
 
     private Snapshot snapshot() {

@@ -18,8 +18,8 @@
  */
 package org.hotswap.agent.util.clinit;
 
-import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.ProtectionDomain;
 import java.util.ArrayList;
@@ -229,12 +229,12 @@ public class StaticInitializerRegistry {
     }
 
     private Snapshot snapshot(String className, byte[] bytecode) {
-        if (!contains(bytecode, CLINIT)) {
+        if (!mayHaveStaticInitializer(bytecode)) {
             return Snapshot.EMPTY;
         }
         analyzing.set(Boolean.TRUE);
         try {
-            return StaticInitializer.snapshot(new ClassFile(new DataInputStream(new ByteArrayInputStream(bytecode))));
+            return StaticInitializer.snapshot(new ClassFile(new DataInputStream(new BytecodeInput(bytecode))));
         } catch (Exception | LinkageError e) {
             LOGGER.debug("Static initializer of {} is not understood.", e, className);
             return null;
@@ -243,17 +243,102 @@ public class StaticInitializerRegistry {
         }
     }
 
-    private static boolean contains(byte[] bytes, byte[] part) {
-        next:
-        for (int i = 0; i <= bytes.length - part.length; i++) {
-            for (int j = 0; j < part.length; j++) {
-                if (bytes[i + j] != part[j]) {
-                    continue next;
+    /**
+     * The name of the static initializer is in the constant pool, if the class has one. Only the constant pool is
+     * walked, the content of the other strings is skipped.
+     *
+     * @return false if the class has no static initializer, true if it may have one or the class is not understood
+     */
+    static boolean mayHaveStaticInitializer(byte[] bytecode) {
+        try {
+            int count = u16(bytecode, 8);
+            int pos = 10;
+            for (int i = 1; i < count; i++) {
+                switch (bytecode[pos]) {
+                    case 1: // Utf8
+                        int length = u16(bytecode, pos + 1);
+                        if (length == CLINIT.length && regionMatches(bytecode, pos + 3, CLINIT)) {
+                            return true;
+                        }
+                        pos += 3 + length;
+                        break;
+                    case 5: // Long
+                    case 6: // Double, takes two entries
+                        pos += 9;
+                        i++;
+                        break;
+                    case 3: // Integer
+                    case 4: // Float
+                    case 9: // Fieldref
+                    case 10: // Methodref
+                    case 11: // InterfaceMethodref
+                    case 12: // NameAndType
+                    case 17: // Dynamic
+                    case 18: // InvokeDynamic
+                        pos += 5;
+                        break;
+                    case 15: // MethodHandle
+                        pos += 4;
+                        break;
+                    case 7: // Class
+                    case 8: // String
+                    case 16: // MethodType
+                    case 19: // Module
+                    case 20: // Package
+                        pos += 3;
+                        break;
+                    default:
+                        return true;
                 }
             }
+            return false;
+        } catch (ArrayIndexOutOfBoundsException e) {
             return true;
         }
-        return false;
+    }
+
+    private static int u16(byte[] bytes, int pos) {
+        return (bytes[pos] & 0xFF) << 8 | bytes[pos + 1] & 0xFF;
+    }
+
+    private static boolean regionMatches(byte[] bytes, int pos, byte[] part) {
+        for (int i = 0; i < part.length; i++) {
+            if (bytes[pos + i] != part[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Like ByteArrayInputStream, but not synchronized: the class file is read mostly by single bytes.
+     */
+    private static final class BytecodeInput extends InputStream {
+        private final byte[] bytes;
+        private int pos;
+
+        BytecodeInput(byte[] bytes) {
+            this.bytes = bytes;
+        }
+
+        @Override
+        public int read() {
+            return pos < bytes.length ? bytes[pos++] & 0xFF : -1;
+        }
+
+        @Override
+        public int read(byte[] target, int offset, int length) {
+            if (length == 0) {
+                return 0;
+            }
+            if (pos >= bytes.length) {
+                return -1;
+            }
+            int read = Math.min(length, bytes.length - pos);
+            System.arraycopy(bytes, pos, target, offset, read);
+            pos += read;
+            return read;
+        }
     }
 
     private static String internalName(Class<?> clazz) {

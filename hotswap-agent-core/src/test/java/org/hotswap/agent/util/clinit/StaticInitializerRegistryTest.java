@@ -24,7 +24,9 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.net.URL;
@@ -33,6 +35,7 @@ import java.security.CodeSource;
 import java.security.ProtectionDomain;
 import java.security.cert.Certificate;
 
+import org.hotswap.agent.javassist.bytecode.ClassFile;
 import org.hotswap.agent.util.clinit.StaticInitializerRegistry.Change;
 import org.junit.Test;
 
@@ -44,6 +47,12 @@ public class StaticInitializerRegistryTest {
 
     public static class V2 {
         static Object o = Integer.valueOf(2);
+    }
+
+    // constants of the constant pool which take two entries, without a static initializer
+    public static class NoInitializer {
+        static final long L = 0x123456789L;
+        static final double D = 1.5;
     }
 
     private static final String V1_NAME = V1.class.getName();
@@ -130,6 +139,20 @@ public class StaticInitializerRegistryTest {
             Thread.sleep(20);
         }
         assertNull(reference.get());
+    }
+
+    @Test
+    public void staticInitializerIsFoundInConstantPool() throws Exception {
+        Class<?>[] classes = {V1.class, NoInitializer.class, StaticInitializer.class, Object.class, String.class,
+                Long.class, Double.class, Character.class, Math.class, java.util.concurrent.TimeUnit.class};
+        for (Class<?> clazz : classes) {
+            byte[] bytecode = bytes(clazz);
+            boolean hasInitializer = new ClassFile(new DataInputStream(new ByteArrayInputStream(bytecode)))
+                    .getStaticInitializer() != null;
+            assertEquals(clazz.getName(), hasInitializer, StaticInitializerRegistry.mayHaveStaticInitializer(bytecode));
+        }
+        assertFalse(StaticInitializerRegistry.mayHaveStaticInitializer(bytes(NoInitializer.class)));
+        assertTrue("not understood", StaticInitializerRegistry.mayHaveStaticInitializer(new byte[]{1, 2, 3}));
     }
 
     // the content of V2 stands for another version of V1
