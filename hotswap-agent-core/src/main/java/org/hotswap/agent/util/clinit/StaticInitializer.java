@@ -71,16 +71,57 @@ public final class StaticInitializer {
      * A part of the rest - code which is not the initializer of a single field.
      */
     static final class Rest {
-        final String digest;
+        final Digest digest;
         // own fields the code reads or writes, sorted
         final Set<String> fields;
         // the code can reach also the fields which are not in it, e.g. by a method of the class
         final boolean reachesClass;
 
-        private Rest(String digest, Set<String> fields, boolean reachesClass) {
+        private Rest(Digest digest, Set<String> fields, boolean reachesClass) {
             this.digest = digest;
             this.fields = fields;
             this.reachesClass = reachesClass;
+        }
+    }
+
+    /**
+     * The first 128 bits of SHA-256 of a piece of the code, which are enough.
+     */
+    static final class Digest {
+        private final long high;
+        private final long low;
+
+        private Digest(byte[] sha256) {
+            long h = 0;
+            long l = 0;
+            for (int i = 0; i < 8; i++) {
+                h = h << 8 | sha256[i] & 0xFF;
+                l = l << 8 | sha256[i + 8] & 0xFF;
+            }
+            this.high = h;
+            this.low = l;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof Digest)) {
+                return false;
+            }
+            Digest other = (Digest) o;
+            return high == other.high && low == other.low;
+        }
+
+        @Override
+        public int hashCode() {
+            return (int) (high ^ high >>> 32);
+        }
+
+        @Override
+        public String toString() {
+            return String.format("%016x%016x", high, low);
         }
     }
 
@@ -92,16 +133,16 @@ public final class StaticInitializer {
         /**
          * A class without the code.
          */
-        public static final Snapshot EMPTY = new Snapshot(Collections.<String, String>emptyMap(),
+        public static final Snapshot EMPTY = new Snapshot(Collections.<String, Digest>emptyMap(),
                 Collections.<Rest>emptyList(), Collections.<String>emptySet());
 
         // field -> digest of its initializer
-        final Map<String, String> initializers;
+        final Map<String, Digest> initializers;
         final List<Rest> rest;
         // enum constants, only in an enum
         final Set<String> enumConstants;
 
-        private Snapshot(Map<String, String> initializers, List<Rest> rest, Set<String> enumConstants) {
+        private Snapshot(Map<String, Digest> initializers, List<Rest> rest, Set<String> enumConstants) {
             this.initializers = initializers;
             this.rest = rest;
             this.enumConstants = enumConstants;
@@ -111,8 +152,8 @@ public final class StaticInitializer {
             return enumConstants;
         }
 
-        private List<String> restDigests() {
-            List<String> digests = new ArrayList<>();
+        private List<Digest> restDigests() {
+            List<Digest> digests = new ArrayList<>();
             for (Rest part : rest) {
                 digests.add(part.digest);
             }
@@ -280,12 +321,13 @@ public final class StaticInitializer {
     }
 
     private Set<String> enumConstants() {
+        if (!isEnum) {
+            return Collections.emptySet();
+        }
         Set<String> constants = new HashSet<>();
-        if (isEnum) {
-            for (FieldInfo field : classFile.getFields()) {
-                if ((field.getAccessFlags() & AccessFlag.ENUM) != 0) {
-                    constants.add(field.getName());
-                }
+        for (FieldInfo field : classFile.getFields()) {
+            if ((field.getAccessFlags() & AccessFlag.ENUM) != 0) {
+                constants.add(field.getName());
             }
         }
         return constants;
@@ -301,9 +343,11 @@ public final class StaticInitializer {
                 initializers.computeIfAbsent(statement.field, k -> new StringBuilder()).append(statement.text);
             }
         }
-        Map<String, String> digests = new HashMap<>();
+        // the names are kept for the life of the class: interned, they are shared with the other snapshots of the class
+        // and with the names of reflected fields
+        Map<String, Digest> digests = new HashMap<>();
         for (Map.Entry<String, StringBuilder> entry : initializers.entrySet()) {
-            digests.put(entry.getKey(), digest(entry.getValue().toString()));
+            digests.put(entry.getKey().intern(), digest(entry.getValue().toString()));
         }
         List<Rest> rest = new ArrayList<>();
         for (List<Statement> group : groups.values()) {
@@ -312,13 +356,25 @@ public final class StaticInitializer {
             boolean reachesClass = false;
             for (Statement statement : group) {
                 text.append(statement.text);
-                fields.addAll(statement.read);
-                fields.addAll(statement.written);
+                addInterned(fields, statement.read);
+                addInterned(fields, statement.written);
                 reachesClass |= statement.reachesClass;
             }
             rest.add(new Rest(digest(text.toString()), fields, reachesClass));
         }
-        return new Snapshot(digests, rest, enumConstants());
+        Set<String> enumConstants = enumConstants();
+        if (!enumConstants.isEmpty()) {
+            Set<String> interned = new HashSet<>();
+            addInterned(interned, enumConstants);
+            enumConstants = interned;
+        }
+        return new Snapshot(digests, rest, enumConstants);
+    }
+
+    private static void addInterned(Set<String> target, Set<String> names) {
+        for (String name : names) {
+            target.add(name.intern());
+        }
     }
 
     // ---------------------------------------- division to statements ----------------------------------------
@@ -796,17 +852,12 @@ public final class StaticInitializer {
                 : anonymousClass.matcher(classOrDescriptor).replaceAll("$1\\$#");
     }
 
-    private static String digest(String text) {
-        byte[] digest;
+    private static Digest digest(String text) {
+        byte[] sha256 = text.getBytes(StandardCharsets.UTF_8);
         synchronized (SHA_256) {
-            digest = SHA_256.digest(text.getBytes(StandardCharsets.UTF_8));
+            sha256 = SHA_256.digest(sha256);
         }
-        char[] hex = new char[32]; // 128 bits are enough
-        for (int i = 0; i < 16; i++) {
-            hex[2 * i] = Character.forDigit(digest[i] >> 4 & 15, 16);
-            hex[2 * i + 1] = Character.forDigit(digest[i] & 15, 16);
-        }
-        return new String(hex);
+        return new Digest(sha256);
     }
 
     private static MessageDigest newSha256() {
@@ -872,7 +923,7 @@ public final class StaticInitializer {
     public static Difference compare(Snapshot before, Snapshot after, Set<String> existing, Set<String> declared) {
         Difference difference = new Difference();
 
-        for (Map.Entry<String, String> entry : new TreeMap<>(after.initializers).entrySet()) {
+        for (Map.Entry<String, Digest> entry : new TreeMap<>(after.initializers).entrySet()) {
             String field = entry.getKey();
             if (existing.contains(field) && !entry.getValue().equals(before.initializers.get(field))) {
                 (after.enumConstants.contains(field) ? difference.restart : difference.changed).add(field);
@@ -885,11 +936,11 @@ public final class StaticInitializer {
             }
         }
 
-        Map<String, Integer> counts = new HashMap<>();
+        Map<Digest, Integer> counts = new HashMap<>();
         for (Rest part : before.rest) {
             counts.merge(part.digest, 1, Integer::sum);
         }
-        List<String> keptAfter = new ArrayList<>();
+        List<Digest> keptAfter = new ArrayList<>();
         for (Rest part : after.rest) {
             if (counts.merge(part.digest, -1, Integer::sum) >= 0) {
                 keptAfter.add(part.digest);
@@ -901,7 +952,7 @@ public final class StaticInitializer {
         for (Rest part : after.rest) {
             counts.merge(part.digest, 1, Integer::sum);
         }
-        List<String> keptBefore = new ArrayList<>();
+        List<Digest> keptBefore = new ArrayList<>();
         for (Rest part : before.rest) {
             if (counts.merge(part.digest, -1, Integer::sum) >= 0) {
                 keptBefore.add(part.digest);
