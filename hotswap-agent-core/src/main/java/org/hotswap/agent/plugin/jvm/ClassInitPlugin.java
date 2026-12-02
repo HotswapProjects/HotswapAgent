@@ -265,7 +265,12 @@ public class ClassInitPlugin {
                     return;
                 }
                 StaticInitializerRegistry registry = PluginManager.getInstance().getHotswapTransformer().getStaticInitializers();
-                boolean last = change == null || registry.getLastChange(classLoader, className) == change;
+                Change lastChange = registry.getLastChange(classLoader, className);
+                boolean last = change == null || lastChange == change;
+                if (!last && lastChange != null && !isRedefinedAgain(clazz, lastChange)) {
+                    // the later redefinition was rejected, nothing does what follows from this one but this command
+                    last = registry.rejectedAfter(classLoader, className, change, lastChange);
+                }
                 if (!last && mode != StaticFields.NEW) {
                     // the record was not updated, so the last redefinition does what follows from this one as well
                     LOGGER.debug("Class {} was redefined again, its static fields are initialized then", className);
@@ -301,6 +306,20 @@ public class ClassInitPlugin {
                 return current > redefinitions;
             }
             return change != null ? change.waitForResult() : null;
+        }
+
+        /**
+         * @param lastChange the change of a later redefinition
+         * @return false if the later redefinition is known to be rejected
+         */
+        private boolean isRedefinedAgain(Class<?> clazz, Change lastChange) {
+            int current = RedefinitionCounter.get(clazz);
+            if (current != RedefinitionCounter.UNKNOWN && redefinitions != RedefinitionCounter.UNKNOWN) {
+                // the counter moved by this redefinition only
+                return current > redefinitions + 1;
+            }
+            // not known for a redefinition by someone else, e.g. a debugger
+            return !Boolean.FALSE.equals(lastChange.waitForResult());
         }
     }
 
