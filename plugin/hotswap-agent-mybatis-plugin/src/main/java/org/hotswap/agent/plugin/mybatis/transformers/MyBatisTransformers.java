@@ -120,6 +120,11 @@ public class MyBatisTransformers {
         src.append(PluginManagerInvoker.buildInitializePlugin(MyBatisPlugin.class));
         src.append(PluginManagerInvoker.buildCallPluginMethod(MyBatisPlugin.class, "registerConfigurationFile",
                 XPathParserCaller.class.getName() + ".getSrcFileName(this.parser)", "java.lang.String", "this", "java.lang.Object"));
+        // the mapper is not a file, e.g. it is in a jar: its copy in a watched directory is matched by the path
+        src.append("if(" + XPathParserCaller.class.getName() + ".getSrcFileName(this.parser) == null){");
+        src.append(PluginManagerInvoker.buildCallPluginMethod(MyBatisPlugin.class, "registerMapperResource",
+                XMLMapperBuilderCaller.class.getName() + ".getResourcePath($3)", "java.lang.String"));
+        src.append("}");
         src.append("} }");
 
         CtClass[] constructorParams = new CtClass[]{
@@ -131,6 +136,15 @@ public class MyBatisTransformers {
 
         CtConstructor constructor = ctClass.getDeclaredConstructor(constructorParams);
         constructor.insertAfter(src.toString());
+
+        // read the changed copy of a mapper loaded from a jar, the constructor with a namespace calls this one
+        CtConstructor streamConstructor = ctClass.getDeclaredConstructor(new CtClass[]{
+                classPool.get("java.io.InputStream"),
+                classPool.get("org.apache.ibatis.session.Configuration"),
+                classPool.get("java.lang.String"),
+                classPool.get("java.util.Map")
+        });
+        streamConstructor.insertBefore("$1 = " + XMLMapperBuilderCaller.class.getName() + ".openChangedFile($1, $3);");
         LOGGER.debug("org.apache.ibatis.builder.xml.XMLMapperBuilder patched.");
     }
 

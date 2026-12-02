@@ -18,11 +18,14 @@
  */
 package org.hotswap.agent.plugin.mybatis;
 
+import java.io.File;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.hotswap.agent.annotation.*;
 import org.hotswap.agent.command.Command;
@@ -33,6 +36,8 @@ import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.plugin.mybatis.proxy.ConfigurationProxy;
 import org.hotswap.agent.plugin.mybatis.proxy.SpringMybatisConfigurationProxy;
 import org.hotswap.agent.plugin.mybatis.transformers.MyBatisTransformers;
+import org.hotswap.agent.plugin.mybatis.transformers.XMLMapperBuilderCaller;
+import org.hotswap.agent.util.ReflectionHelper;
 
 /**
  * Reload MyBatis configuration after entity create/change.
@@ -55,6 +60,9 @@ public class MyBatisPlugin {
 
     Map<String, Object> configurationMap = new HashMap<>();
 
+    // paths in the class path of the mappers that are not files
+    Set<String> mapperResources = ConcurrentHashMap.newKeySet();
+
     Command reloadConfigurationCommand =
             new ReflectionCommand(this, MyBatisRefreshCommands.class.getName(), "reloadConfiguration");
 
@@ -70,10 +78,52 @@ public class MyBatisPlugin {
         }
     }
 
+    /**
+     * Register a mapper that is not a file, e.g. in a jar, by its path in the class path. Its copy in a watched
+     * directory (watchResources, extraClasspath) is matched by that path.
+     */
+    public void registerMapperResource(String resourcePath) {
+        if (resourcePath != null && mapperResources.add(resourcePath)) {
+            LOGGER.debug("MyBatisPlugin - mapper resource registered : {}", resourcePath);
+        }
+    }
+
     @OnResourceFileEvent(path = "/", filter = ".*.xml", events = {FileEvent.MODIFY})
     public void registerResourceListeners(URL url) throws URISyntaxException {
-        if (configurationMap.containsKey(Paths.get(url.toURI()).toFile().getAbsolutePath())) {
+        String file = Paths.get(url.toURI()).toFile().getAbsolutePath();
+        boolean changed = configurationMap.containsKey(file);
+        // A mapper read from this file may be read from a jar too, e.g. by a classpath*: mapper location when the
+        // directory of the module is in extraClasspath. The copy in the jar must not undo the change.
+        String resourcePath = findMapperResource(file);
+        if (resourcePath != null) {
+            LOGGER.debug("MyBatisPlugin - mapper resource {} changed in file {}", resourcePath, file);
+            setChangedFile(resourcePath, file);
+            changed = true;
+        }
+        if (changed) {
             refresh(500);
+        }
+    }
+
+    // the longest registered path the file ends with, e.g. mapper/UserMapper.xml rather than UserMapper.xml
+    private String findMapperResource(String file) {
+        String path = file.replace(File.separatorChar, '/');
+        String found = null;
+        for (String resourcePath : mapperResources) {
+            if (path.endsWith("/" + resourcePath) && (found == null || resourcePath.length() > found.length())) {
+                found = resourcePath;
+            }
+        }
+        return found;
+    }
+
+    private void setChangedFile(String resourcePath, String file) {
+        try {
+            Class<?> callerClass = Class.forName(XMLMapperBuilderCaller.class.getName(), true, appClassLoader);
+            ReflectionHelper.invoke(null, callerClass, "setChangedFile", new Class[]{String.class, String.class},
+                    resourcePath, file);
+        } catch (ClassNotFoundException e) {
+            LOGGER.error("Unable to register the changed mapper file {}", e, file);
         }
     }
 
