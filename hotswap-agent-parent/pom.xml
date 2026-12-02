@@ -74,7 +74,7 @@
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>3.5.4</version>
                     <configuration>
-                        <argLine>-XX:+AllowEnhancedClassRedefinition -XX:+IgnoreUnrecognizedVMOptions -XX:+OptimizeCodeFlush</argLine>
+                        <argLine>-XX:+AllowEnhancedClassRedefinition</argLine>
                     </configuration>
                 </plugin>
                 <plugin>
@@ -334,9 +334,7 @@
     <properties>
         <revision>2.0.5</revision>
         <dcevm>dcevm</dcevm>
-        <!-- OptimizeCodeFlush (JBR 25+): a redefinition flushes only the code which depends on it. Ignored by older JBR -->
         <dcevm.test.arguments>-XX:+AllowEnhancedClassRedefinition -XX:HotswapAgent=external
-            -XX:+IgnoreUnrecognizedVMOptions -XX:+OptimizeCodeFlush
             --add-exports java.base/sun.security.action=ALL-UNNAMED
             --add-exports java.base/sun.security.util=ALL-UNNAMED
             --add-opens java.base/java.lang=ALL-UNNAMED
