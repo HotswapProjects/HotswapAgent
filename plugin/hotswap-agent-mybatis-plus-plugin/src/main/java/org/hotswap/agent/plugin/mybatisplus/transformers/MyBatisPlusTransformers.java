@@ -81,8 +81,10 @@ public class MyBatisPlusTransformers {
     }
 
     @OnClassLoadEvent(classNameRegexp = "org.apache.ibatis.builder.xml.XMLConfigBuilder")
-    public static void patchXMLConfigBuilder(CtClass ctClass, ClassPool classPool) throws NotFoundException, CannotCompileException {
-        if (isMybatisXMLConfigBuilderPatched) {
+    public static void patchXMLConfigBuilder(CtClass ctClass, ClassPool classPool, ClassLoader classLoader)
+            throws NotFoundException, CannotCompileException {
+        if (isMybatisXMLConfigBuilderPatched
+                || classLoader.getResource("com/baomidou/mybatisplus/core/MybatisConfiguration.class") == null) {
             return;
         }
         StringBuilder src = new StringBuilder("{");
