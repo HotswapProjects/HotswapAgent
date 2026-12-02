@@ -185,6 +185,22 @@ public class StaticInitializerRegistry {
     }
 
     /**
+     * A later redefinition of the class was rejected, the change is the last one done again.
+     *
+     * @param rejected the later change, the last one recorded
+     * @return true if the change is the last one now
+     */
+    public boolean rejectedAfter(ClassLoader classLoader, String className, Change change, Change rejected) {
+        synchronized (entries) {
+            Entry entry = entry(classLoader, className.replace('.', '/'));
+            if (entry != null && entry.last == rejected) {
+                entry.last = change;
+            }
+            return entry != null && entry.last == change;
+        }
+    }
+
+    /**
      * The class was redefined and what follows from the change was done.
      */
     public void applied(ClassLoader classLoader, String className, Change change) {

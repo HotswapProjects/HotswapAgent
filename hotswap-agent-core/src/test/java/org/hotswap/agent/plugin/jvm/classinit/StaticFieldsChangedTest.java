@@ -26,6 +26,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -34,6 +35,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import org.hotswap.agent.command.Scheduler;
+import org.hotswap.agent.command.impl.SchedulerImpl;
 import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.javassist.bytecode.ClassFile;
 import org.junit.After;
@@ -291,6 +294,65 @@ public class StaticFieldsChangedTest {
         app.hotswap("class A { static int i = Counter.count(\"i\", 3); int j; }");
         assertEquals(3, app.get("A", "i"));
         assertLog("changed, fields reinitialized: [i].");
+    }
+
+    /**
+     * v1 -> v2 adds a field, v2 -> v3 is rejected by the JVM after the transformers ran, before the command of v2 runs.
+     */
+    @Test
+    public void addedFieldAfterRejectedRedefinition() throws Exception {
+        start("changed", "class A { static int i = Integer.parseInt(\"1\"); }");
+        redefineAndReject("class A { static int i = Integer.parseInt(\"1\"); static Map<String, String> CACHE = new HashMap<>(); }");
+        assertEquals(new HashMap<>(), app.get("A", "CACHE"));
+    }
+
+    /**
+     * v1 -> v2 changes an initializer, v2 -> v3 is rejected before the command of v2 runs.
+     */
+    @Test
+    public void changedInitializerAfterRejectedRedefinition() throws Exception {
+        start("changed", "class A { static int i = Counter.count(\"i\", 1); }");
+        redefineAndReject("class A { static int i = Counter.count(\"i\", 2); }");
+        assertEquals(2, app.get("A", "i"));
+        assertEquals(Arrays.asList("i"), calls());
+        assertLog("changed, fields reinitialized: [i].");
+
+        // compared with v2
+        app.hotswap("class A { static int i = Counter.count(\"i\", 2); int j; }");
+        assertEquals(Collections.emptyList(), calls());
+        assertLog();
+    }
+
+    /**
+     * Redefine A by HotswapAgent with the source, then with the same bytecode and a final superclass, which the JVM
+     * rejects after the transformers ran. The command of the first redefinition waits for its timeout, as on DCEVM.
+     */
+    private void redefineAndReject(String source) throws Exception {
+        Map<Class<?>, byte[]> second = app.definitions(source);
+        ClassFile classFile = new ClassFile(new DataInputStream(new ByteArrayInputStream(second.get(app.load("A")))));
+        classFile.setSuperclass("java.lang.String"); // final
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        classFile.write(new DataOutputStream(output));
+        final Map<Class<?>, byte[]> third = new HashMap<>(Collections.<Class<?>, byte[]>singletonMap(app.load("A"), output.toByteArray()));
+
+        SchedulerImpl scheduler = new SchedulerImpl(false);
+        scheduler.run();
+        Scheduler previous = setScheduler(scheduler);
+        try {
+            PluginManager.getInstance().hotswap(second);
+            app.rejected("A", () -> PluginManager.getInstance().hotswap(third));
+        } finally {
+            setScheduler(previous);
+            scheduler.stop();
+        }
+    }
+
+    private static Scheduler setScheduler(Scheduler scheduler) throws Exception {
+        Field field = PluginManager.class.getDeclaredField("scheduler");
+        field.setAccessible(true);
+        Scheduler previous = (Scheduler) field.get(PluginManager.getInstance());
+        field.set(PluginManager.getInstance(), scheduler);
+        return previous;
     }
 
     /**
