@@ -24,13 +24,17 @@ import java.util.HashMap;
 import java.util.Map;
 
 import org.apache.ibatis.builder.xml.XMLConfigBuilder;
+import org.apache.ibatis.parsing.XNode;
+import org.apache.ibatis.parsing.XPathParser;
 import org.apache.ibatis.session.Configuration;
 import org.hotswap.agent.annotation.TestOnly;
 import org.hotswap.agent.javassist.util.proxy.MethodHandler;
 import org.hotswap.agent.javassist.util.proxy.ProxyFactory;
+import org.hotswap.agent.javassist.util.proxy.ProxyObject;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.plugin.mybatis.transformers.ConfigurationCaller;
 import org.hotswap.agent.plugin.mybatis.transformers.MyBatisTransformers;
+import org.hotswap.agent.plugin.mybatis.transformers.XPathParserCaller;
 import org.hotswap.agent.util.ReflectionHelper;
 
 /**
@@ -88,21 +92,62 @@ public class ConfigurationProxy {
             ProxyFactory factory = new ProxyFactory();
             factory.setSuperclass(Configuration.class);
 
-            MethodHandler handler = new MethodHandler() {
-                @Override
-                public Object invoke(Object self, Method overridden, Method forwarder,
-                                     Object[] args) throws Throwable {
-                    return overridden.invoke(configuration, args);
-                }
-            };
-
             try {
-                proxyInstance = (Configuration) factory.create(new Class[0], null, handler);
+                proxyInstance = (Configuration) factory.create(new Class[0], null, new ConfigurationHandler());
             } catch (Exception e) {
                 throw new Error("Unable instantiate Configuration proxy", e);
             }
         }
         return proxyInstance;
+    }
+
+    /**
+     * Returns the ConfigurationProxy that made the given proxy in {@link #proxy(Configuration)}, or null if the
+     * configuration is not such a proxy.
+     */
+    public static ConfigurationProxy of(Configuration configuration) {
+        if (configuration instanceof ProxyObject) {
+            MethodHandler handler = ((ProxyObject) configuration).getHandler();
+            if (handler instanceof ConfigurationHandler) {
+                return ((ConfigurationHandler) handler).owner();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The configuration the proxy passes the calls to. The fields of the proxy itself are not used.
+     */
+    public Configuration getConfiguration() {
+        return configuration;
+    }
+
+    /**
+     * Parses the mappers of the configuration file again, as the file is now.
+     */
+    public void reloadMappers() {
+        XPathParser parser = (XPathParser) ReflectionHelper.get(configBuilder, "parser");
+        XPathParserCaller.refreshDocument(parser);
+        String method = "mappersElement";
+        try {
+            XMLConfigBuilder.class.getDeclaredMethod(method, XNode.class);
+        } catch (NoSuchMethodException e) {
+            // MyBatis 3.5.9 and older
+            method = "mapperElement";
+        }
+        ReflectionHelper.invoke(configBuilder, XMLConfigBuilder.class, method, new Class[]{XNode.class},
+                parser.evalNode("/configuration/mappers"));
+    }
+
+    private class ConfigurationHandler implements MethodHandler {
+        @Override
+        public Object invoke(Object self, Method overridden, Method forwarder, Object[] args) throws Throwable {
+            return overridden.invoke(configuration, args);
+        }
+
+        ConfigurationProxy owner() {
+            return ConfigurationProxy.this;
+        }
     }
 
     public static boolean isMybatisEntity(Class<?> clazz) {
