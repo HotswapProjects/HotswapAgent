@@ -47,15 +47,23 @@ public class SpringMybatisConfigurationProxy {
         } catch (IllegalArgumentException e) {
             // MyBatis-Spring before 1.3.0 has no configuration in the factory bean
         }
+        if (this.configLocationProxy != null) {
+            // The factory bean does not parse its configLocation into this configuration again.
+            this.configLocationProxy.reloadMappers();
+        }
         ReflectionHelper.invoke(this.sqlSessionFactoryBean, "buildSqlSessionFactory");
     }
 
     private Object sqlSessionFactoryBean;
     public Configuration configuration;
+    private ConfigurationProxy configLocationProxy;
 
     public Configuration proxy(Configuration origConfiguration) {
-        configuration = origConfiguration;
-        return configuration;
+        // With a configLocation, this is the proxy made for the XMLConfigBuilder. A reload reads and changes the fields
+        // of the configuration it passes the calls to.
+        configLocationProxy = ConfigurationProxy.of(origConfiguration);
+        configuration = configLocationProxy != null ? configLocationProxy.getConfiguration() : origConfiguration;
+        return origConfiguration;
     }
 
     public static boolean isMybatisEntity(Class<?> clazz) {
