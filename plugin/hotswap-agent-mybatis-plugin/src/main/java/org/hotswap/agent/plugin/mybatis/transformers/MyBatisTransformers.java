@@ -60,6 +60,11 @@ public class MyBatisTransformers {
         CtField sourceFileField = new CtField(stringClass, SRC_FILE_NAME_FIELD, ctClass);
         ctClass.addField(sourceFileField);
 
+        // REFRESH_DOCUMENT_METHOD sets the final document. The JVM allows it only for class files of Java 8 and older,
+        // not for MyBatis 3.6, which is built for Java 11.
+        CtField documentField = ctClass.getDeclaredField("document");
+        documentField.setModifiers(documentField.getModifiers() & ~AccessFlag.FINAL);
+
         CtMethod method = ctClass.getDeclaredMethod("createDocument");
         method.insertBefore("{" +
                 "this." + SRC_FILE_NAME_FIELD + " = " + IOUtils.class.getName() + ".extractFileNameFromInputSource($1);" +
