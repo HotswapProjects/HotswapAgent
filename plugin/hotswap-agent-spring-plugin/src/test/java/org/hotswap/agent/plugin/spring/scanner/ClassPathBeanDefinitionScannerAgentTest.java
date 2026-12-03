@@ -66,6 +66,17 @@ public class ClassPathBeanDefinitionScannerAgentTest {
         assertEquals("scanned", nameOfNewBean("NewNamedBean"));
     }
 
+    /**
+     * The new class is offered to every scanner of the base package, not only to the first one.
+     */
+    @Test
+    public void secondScannerOfBasePackageScansNewClass() throws Exception {
+        context.scan(BASE_PACKAGE);
+        new NamingScanner(context).scan(BASE_PACKAGE);
+
+        assertEquals("scanned", nameOfNewBean("NewSecondBean"));
+    }
+
     // adds NewNamedBean under another name to the base package, as a class that the package does not have yet
     private Object nameOfNewBean(String simpleName) throws Exception {
         context.refresh();

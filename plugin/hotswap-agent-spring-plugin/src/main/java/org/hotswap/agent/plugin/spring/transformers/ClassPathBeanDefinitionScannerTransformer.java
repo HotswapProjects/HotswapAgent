@@ -50,10 +50,8 @@ public class ClassPathBeanDefinitionScannerTransformer {
             CtMethod method = clazz.getDeclaredMethod("findCandidateComponents", new CtClass[]{classPool.get("java.lang.String")});
             method.insertAfter(
                     "if (this instanceof org.springframework.context.annotation.ClassPathBeanDefinitionScanner) {" +
-                    "  if (org.hotswap.agent.plugin.spring.scanner.ClassPathBeanDefinitionScannerAgent.getInstance($1) == null) {" +
-                    "    org.hotswap.agent.plugin.spring.scanner.ClassPathBeanDefinitionScannerAgent.getInstance(" +
-                            "(org.springframework.context.annotation.ClassPathBeanDefinitionScanner)this).registerBasePackage($1);" +
-                    "  }" +
+                    "  org.hotswap.agent.plugin.spring.scanner.ClassPathBeanDefinitionScannerAgent.registerBasePackage(" +
+                            "(org.springframework.context.annotation.ClassPathBeanDefinitionScanner)this, $1);" +
                     "}");
 
             LOGGER.debug("Class 'org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider' " +

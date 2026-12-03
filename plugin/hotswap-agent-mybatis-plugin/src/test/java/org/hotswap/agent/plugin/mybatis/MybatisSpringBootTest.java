@@ -92,4 +92,10 @@ public class MybatisSpringBootTest extends BaseTest {
         assertNull(bootUserAfterSwap.getEmail());
         assertNotNull(bootUserAfterSwap.getPhone());
     }
+
+    @Test
+    public void testNewMapper() throws Exception {
+        assertEquals("1122", callNewMapper(applicationContext,
+                Application.class.getPackage().getName() + ".NewBootUserMapper"));
+    }
 }
