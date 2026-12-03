@@ -74,7 +74,7 @@
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>3.5.4</version>
                     <configuration>
-                        <argLine>-XX:+AllowEnhancedClassRedefinition -XX:+IgnoreUnrecognizedVMOptions -XX:+OptimizeCodeFlush</argLine>
+                        <argLine>-XX:+AllowEnhancedClassRedefinition</argLine>
                     </configuration>
                 </plugin>
                 <plugin>
@@ -299,6 +299,17 @@
                     </dependency>                </dependencies>
             </dependencyManagement>
         </profile>
+        <profile>
+            <!-- OptimizeCodeFlush (JBR 25+): a redefinition flushes only the compiled code which depends on the
+                 redefined class, not all of it. Turn it off with -DcodeFlushTestJvmArgs= -->
+            <id>optimize-code-flush</id>
+            <activation>
+                <jdk>[25,)</jdk>
+            </activation>
+            <properties>
+                <codeFlushTestJvmArgs>-XX:+OptimizeCodeFlush</codeFlushTestJvmArgs>
+            </properties>
+        </profile>
     </profiles>
 
     <dependencyManagement>
@@ -334,9 +345,9 @@
     <properties>
         <revision>2.0.5</revision>
         <dcevm>dcevm</dcevm>
-        <!-- OptimizeCodeFlush (JBR 25+): a redefinition flushes only the code which depends on it. Ignored by older JBR -->
-        <dcevm.test.arguments>-XX:+AllowEnhancedClassRedefinition -XX:HotswapAgent=external
-            -XX:+IgnoreUnrecognizedVMOptions -XX:+OptimizeCodeFlush
+        <!-- Set by the optimize-code-flush profile on JDK 25+, -DcodeFlushTestJvmArgs= turns it off -->
+        <codeFlushTestJvmArgs></codeFlushTestJvmArgs>
+        <dcevm.test.arguments>-XX:+AllowEnhancedClassRedefinition -XX:HotswapAgent=external ${codeFlushTestJvmArgs}
             --add-exports java.base/sun.security.action=ALL-UNNAMED
             --add-exports java.base/sun.security.util=ALL-UNNAMED
             --add-opens java.base/java.lang=ALL-UNNAMED

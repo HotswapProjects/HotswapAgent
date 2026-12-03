@@ -81,8 +81,7 @@
                             <argLine>
                                 -XX:+AllowEnhancedClassRedefinition
                                 -XX:HotswapAgent=external
-                                -XX:+IgnoreUnrecognizedVMOptions
-                                -XX:+OptimizeCodeFlush
+                                ${codeFlushTestJvmArgs}
                                 -Xlog:redefine+class*=info
                                 --add-exports java.base/sun.security.action=ALL-UNNAMED
                                 --add-exports java.base/sun.security.util=ALL-UNNAMED
