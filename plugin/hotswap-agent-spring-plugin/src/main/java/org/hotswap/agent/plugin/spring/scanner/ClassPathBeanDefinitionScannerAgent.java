@@ -147,19 +147,21 @@ public class ClassPathBeanDefinitionScannerAgent {
             LOGGER.error("basePackage '{}' not associated with any scannerAgent", basePackage);
             return false;
         }
-        return scannerAgent.createBeanDefinitionAndCheckReload(appClassLoader, clazzName, classDefinition);
+        return scannerAgent.createBeanDefinitionAndCheckReload(appClassLoader, basePackage, clazzName, classDefinition);
     }
 
     /**
      * create beanDefinition if it is new bean. If it is need refresh, return true;
      *
      * @param appClassLoader
+     * @param basePackage
      * @param clazzName
      * @param classDefinition
      * @return
      * @throws IOException
      */
-    boolean createBeanDefinitionAndCheckReload(ClassLoader appClassLoader, String clazzName, byte[] classDefinition) throws IOException {
+    boolean createBeanDefinitionAndCheckReload(ClassLoader appClassLoader, String basePackage, String clazzName,
+                                               byte[] classDefinition) throws IOException {
         DefaultListableBeanFactory defaultListableBeanFactory = RegistryUtils.maybeRegistryToBeanFactory(registry);
         if (doProcessWhenBeanExist(defaultListableBeanFactory, appClassLoader, clazzName, classDefinition)) {
             LOGGER.debug("the class '{}' is exist at '{}', it will not create new BeanDefinition", clazzName,
@@ -175,6 +177,20 @@ public class ClassPathBeanDefinitionScannerAgent {
         if (registry.containsBeanDefinition(beanName)) {
             LOGGER.debug("Bean definition '{}' already exists", beanName);
             return false;
+        }
+
+        if (scanner.getClass() != ClassPathBeanDefinitionScanner.class && defaultListableBeanFactory != null) {
+            // A subclass may change the definitions it has scanned, e.g. the ClassPathMapperScanner of MyBatis-Spring
+            // makes a MapperFactoryBean of a mapper interface, so the scanner itself scans the base package again.
+            Set<BeanDefinitionHolder> beanDefinitionHolders = doScan(basePackage);
+            for (BeanDefinitionHolder scanned : beanDefinitionHolders) {
+                LOGGER.debug("Registering Spring bean '{}'", scanned.getBeanName());
+                // the scanner may have registered another definition under the name, e.g. a scoped proxy
+                SpringChangedAgent.addNewBean(new BeanDefinitionHolder(
+                        registry.getBeanDefinition(scanned.getBeanName()), scanned.getBeanName()),
+                        defaultListableBeanFactory);
+            }
+            return !beanDefinitionHolders.isEmpty();
         }
 
         beanDefinitions.add(beanDefinition);
@@ -342,6 +358,12 @@ public class ClassPathBeanDefinitionScannerAgent {
                 "applyScopedProxyMode", new Class[]{ScopeMetadata.class, BeanDefinitionHolder.class, BeanDefinitionRegistry.class},
                 metadata, definition, registry);
 
+    }
+
+    @SuppressWarnings("unchecked")
+    private Set<BeanDefinitionHolder> doScan(String basePackage) {
+        return (Set<BeanDefinitionHolder>) ReflectionHelper.invoke(scanner, ClassPathBeanDefinitionScanner.class,
+                "doScan", new Class[]{String[].class}, new Object[]{new String[]{basePackage}});
     }
 
     private void registerBeanDefinition(BeanDefinitionHolder definitionHolder, BeanDefinitionRegistry registry) {

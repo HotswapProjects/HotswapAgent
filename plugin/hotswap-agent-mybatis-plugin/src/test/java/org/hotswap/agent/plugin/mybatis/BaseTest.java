@@ -2,10 +2,16 @@ package org.hotswap.agent.plugin.mybatis;
 
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.jdbc.ScriptRunner;
+import org.hotswap.agent.javassist.ClassPool;
+import org.hotswap.agent.javassist.CtClass;
 import org.hotswap.agent.plugin.hotswapper.HotSwapper;
+import org.hotswap.agent.plugin.mybatis.newmapper.NewUserMapper;
 import org.hotswap.agent.util.test.WaitHelper;
+import org.springframework.beans.BeansException;
+import org.springframework.context.ApplicationContext;
 
 import javax.sql.DataSource;
+import java.beans.Introspector;
 import java.io.File;
 import java.io.IOException;
 import java.io.Reader;
@@ -66,5 +72,37 @@ public class BaseTest {
                 return !MyBatisRefreshCommands.reloadFlag;
             }
         }));
+    }
+
+    /**
+     * Add a mapper interface that the application does not have yet and call it as soon as it is a bean.
+     */
+    protected static Object callNewMapper(final ApplicationContext applicationContext, String className)
+            throws Exception {
+        CtClass ctClass = new ClassPool(true).get(NewUserMapper.class.getName());
+        ctClass.setName(className);
+        File classFile = new File(Resources.getResourceAsFile("application.properties").getParentFile(),
+                className.replace('.', '/') + ".class");
+        Files.write(classFile.toPath(), ctClass.toBytecode());
+        try {
+            // the class must not be loaded here: only a class that is not loaded yet is a new class for the plugin
+            final String beanName = Introspector.decapitalize(className.substring(className.lastIndexOf('.') + 1));
+            final Object[] phone = new Object[1];
+            assertTrue(WaitHelper.waitForCommand(new WaitHelper.Command() {
+                @Override
+                public boolean result() throws Exception {
+                    try {
+                        Object mapper = applicationContext.getBean(beanName);
+                        phone[0] = mapper.getClass().getMethod("getPhone", String.class).invoke(mapper, "jim");
+                        return true;
+                    } catch (BeansException e) {
+                        return false;
+                    }
+                }
+            }, 10000));
+            return phone[0];
+        } finally {
+            classFile.delete();
+        }
     }
 }
