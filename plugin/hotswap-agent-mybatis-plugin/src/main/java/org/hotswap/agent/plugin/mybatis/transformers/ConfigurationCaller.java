@@ -6,6 +6,7 @@ import org.apache.ibatis.mapping.ResultMap;
 import org.apache.ibatis.session.Configuration;
 import org.hotswap.agent.util.ReflectionHelper;
 
+import java.io.File;
 import java.util.Map;
 import java.util.Set;
 
@@ -15,6 +16,21 @@ public class ConfigurationCaller {
      */
     public static void clearLoadedResources(Configuration configuration) {
         ((Set<?>) ReflectionHelper.get(configuration, "loadedResources")).clear();
+    }
+
+    /**
+     * A mapper XML next to its mapper interface, e.g. com/app/UserMapper.xml, is read when the mapper is added.
+     *
+     * @return true if the file is next to a mapper interface of the configuration
+     */
+    public static boolean isXmlOfMapper(Configuration configuration, File file) {
+        String path = file.getPath().replace(File.separatorChar, '/');
+        for (Class<?> mapper : configuration.getMapperRegistry().getMappers()) {
+            if (path.endsWith("/" + mapper.getName().replace('.', '/') + ".xml")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean isMybatisObj(Configuration configuration, Class<?> clazz) {

@@ -1,13 +1,16 @@
 package org.hotswap.agent.plugin.mybatisplus;
 
+import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.plugin.mybatis.MyBatisRefreshCommands;
 import org.hotswap.agent.plugin.mybatis.proxy.SpringProxyReset;
 import org.hotswap.agent.plugin.mybatisplus.entity.PlusUser;
 import org.hotswap.agent.plugin.mybatisplus.entity.PlusUser2;
 import org.hotswap.agent.plugin.mybatisplus.mapper.PlusMapper;
 import org.hotswap.agent.plugin.mybatisplus.mapper.PlusMapper2;
+import org.hotswap.agent.util.test.WaitHelper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -21,7 +24,10 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import javax.sql.DataSource;
+import java.io.File;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -115,5 +121,33 @@ public class MyBatisPlusSpringBootTest extends BaseTest {
         assertEquals("User2", userSwap.getName1());
         assertNull(userSwap.getName2());
         assertNull(userSwap.getId());
+    }
+
+    /**
+     * A new mapper XML in a directory of the mapper locations is loaded (issue #425).
+     */
+    @Test
+    public void testNewMapperXml() throws Exception {
+        File xml = new File(Resources.getResourceAsFile("org/hotswap/agent/plugin/mybatisplus/PlusMapper.xml")
+                .getParentFile(), "NewPlusMapper.xml");
+        MyBatisRefreshCommands.reloadFlag = true;
+        Files.write(xml.toPath(), ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\""
+                + " \"http://mybatis.org/dtd/mybatis-3-mapper.dtd\">\n"
+                + "<mapper namespace=\"newPlusMapper\">\n"
+                + "    <select id=\"getName1\" resultType=\"string\">select name1 from users where id = 1</select>\n"
+                + "</mapper>\n").getBytes(StandardCharsets.UTF_8));
+        try {
+            assertTrue(WaitHelper.waitForCommand(new WaitHelper.Command() {
+                @Override
+                public boolean result() {
+                    // not during a reload, when hasStatement removes the statement
+                    return !MyBatisRefreshCommands.reloadFlag && applicationContext.getBean(SqlSessionFactory.class)
+                            .getConfiguration().hasStatement("newPlusMapper.getName1");
+                }
+            }, 5000));
+        } finally {
+            xml.delete();
+        }
     }
 }

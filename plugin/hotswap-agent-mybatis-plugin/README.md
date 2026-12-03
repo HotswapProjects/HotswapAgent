@@ -3,6 +3,11 @@ MyBatis plugin
 
 Reloads the MyBatis configuration and mapper XML files when they change, also with MyBatis-Spring.
 
+#### New mapper XML files
+With MyBatis-Spring, a new mapper XML file is loaded if it is next to its mapper interface, or in a directory of
+the mapper locations (e.g. `mybatis.mapper-locations`) that already has a loaded mapper XML. Any mapper XML added
+to such a directory is loaded, also when its name does not match the pattern of the location.
+
 #### Mapper XML files read without a file
 Some mappers are read from a stream that has no file:
 - a mapper in a jar, e.g. in the jar of another module of the project,

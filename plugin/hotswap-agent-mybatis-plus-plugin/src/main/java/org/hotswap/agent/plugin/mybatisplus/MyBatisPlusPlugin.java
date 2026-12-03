@@ -30,6 +30,7 @@ import org.hotswap.agent.command.ReflectionCommand;
 import org.hotswap.agent.command.Scheduler;
 import org.hotswap.agent.config.PluginConfiguration;
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.plugin.mybatis.MyBatisPlugin;
 import org.hotswap.agent.plugin.mybatisplus.proxy.ConfigurationPlusProxy;
 import org.hotswap.agent.plugin.mybatisplus.proxy.SpringMybatisPlusConfigurationProxy;
 import org.hotswap.agent.plugin.mybatisplus.transformers.MyBatisPlusTransformers;
@@ -68,12 +69,13 @@ public class MyBatisPlusPlugin {
         }
     }
 
-    @OnResourceFileEvent(path = "/", filter = ".*.xml", events = {FileEvent.MODIFY})
+    @OnResourceFileEvent(path = "/", filter = ".*.xml", events = {FileEvent.CREATE, FileEvent.MODIFY})
     public void registerResourceListeners(URL url) throws URISyntaxException {
         for (String s : configurationMap.keySet()) {
             LOGGER.trace(s);
         }
-        if (configurationMap.containsKey(Paths.get(url.toURI()).toFile().getAbsolutePath())) {
+        String file = Paths.get(url.toURI()).toFile().getAbsolutePath();
+        if (configurationMap.containsKey(file) || MyBatisPlugin.addMapperXml(appClassLoader, file)) {
             refresh(500);
         }
     }

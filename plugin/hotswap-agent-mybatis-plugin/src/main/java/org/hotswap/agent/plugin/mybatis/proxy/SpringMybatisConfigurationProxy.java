@@ -3,14 +3,17 @@ package org.hotswap.agent.plugin.mybatis.proxy;
 import org.apache.ibatis.session.Configuration;
 import org.hotswap.agent.annotation.TestOnly;
 import org.hotswap.agent.plugin.mybatis.transformers.ConfigurationCaller;
+import org.hotswap.agent.plugin.mybatis.transformers.SqlSessionFactoryBeanCaller;
 import org.hotswap.agent.util.ReflectionHelper;
 
-import java.util.HashMap;
+import java.io.File;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class SpringMybatisConfigurationProxy {
 
-    protected static Map<Object, SpringMybatisConfigurationProxy> proxiedConfigurations = new HashMap<>();
+    protected static Map<Object, SpringMybatisConfigurationProxy> proxiedConfigurations =
+            new ConcurrentHashMap<>();
 
     public SpringMybatisConfigurationProxy(Object sqlSessionFactoryBean) {
         this.sqlSessionFactoryBean = sqlSessionFactoryBean;
@@ -38,6 +41,22 @@ public class SpringMybatisConfigurationProxy {
             }
     }
 
+    /**
+     * Make the next refresh read a new mapper XML: a file in a directory of the mapper locations of a factory bean
+     * is added to them, a file next to its mapper interface is read with the mapper.
+     *
+     * @return true if a refresh reads the file
+     */
+    public static boolean addMapperXml(String fileName) {
+        File file = new File(fileName);
+        boolean added = false;
+        for (SpringMybatisConfigurationProxy wrapper : proxiedConfigurations.values()) {
+            added |= SqlSessionFactoryBeanCaller.addMapperLocation(wrapper.sqlSessionFactoryBean, file)
+                    || wrapper.configuration != null && ConfigurationCaller.isXmlOfMapper(wrapper.configuration, file);
+        }
+        return added;
+    }
+
     public void refreshProxiedConfiguration() {
         // Without a configuration set, the factory bean would build a new one, which the mapper beans do not use.
         try {
@@ -51,7 +70,7 @@ public class SpringMybatisConfigurationProxy {
             // The factory bean does not parse its configLocation into this configuration again.
             this.configLocationProxy.reloadMappers();
         }
-        ReflectionHelper.invoke(this.sqlSessionFactoryBean, "buildSqlSessionFactory");
+        SqlSessionFactoryBeanCaller.buildSqlSessionFactory(this.sqlSessionFactoryBean);
     }
 
     private Object sqlSessionFactoryBean;
