@@ -12,6 +12,10 @@
     <artifactId>hotswap-agent-jbossmodules-plugin</artifactId>
     <name>hotswap-agent-jbossmodules-plugin</name>
 
+    <properties>
+        <org.jboss.modules.version>1.10.1.Final</org.jboss.modules.version>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.hotswapagent</groupId>
@@ -23,7 +27,12 @@
         <dependency>
             <groupId>org.jboss.modules</groupId>
             <artifactId>jboss-modules</artifactId>
-            <version>1.10.1.Final</version>
+            <version>${org.jboss.modules.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>junit</groupId>
+            <artifactId>junit</artifactId>
         </dependency>
     </dependencies>
 </project>

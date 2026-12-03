@@ -79,9 +79,9 @@ public class ModuleClassLoaderTransformer {
                             "for (int i=0; i<extraClassPath.length; i++) {" +
                                 "try {" +
                                     "java.net.URL url = extraClassPath[i];" +
-                                    "java.io.File root = new java.io.File(url.getPath());" +
-                                    "org.jboss.modules.ResourceLoader resourceLoader = org.jboss.modules.ResourceLoaders.createFileResourceLoader(url.getPath(), root);" +
-                                    "resLoaderList.add(resourceLoader);" +
+                                    "java.io.File root = new java.io.File(url.toURI());" +
+                                    "org.jboss.modules.ResourceLoader resourceLoader = org.jboss.modules.ResourceLoaders.createFileResourceLoader(root.getPath(), root);" +
+                                    "resLoaderList.add(" + ExtraClassPathResourceLoader.class.getName() + ".wrap(resourceLoader, root));" +
                                 "} catch (java.lang.Exception e) {" +
                                     ModuleClassLoaderTransformer.class.getName() + ".logSetExtraClassPathException(e);" +
                                 "}" +
@@ -202,7 +202,7 @@ public class ModuleClassLoaderTransformer {
 
     public static void logSetExtraClassPathException(Exception e)
     {
-        LOGGER.warning("patched ModuleClassLoader.$$ha$setExtraClassPath(URL[]) exception : ", e.getMessage());
+        LOGGER.warning("patched ModuleClassLoader.$$ha$setExtraClassPath(URL[]) exception : {}", e.toString());
     }
 
 }
