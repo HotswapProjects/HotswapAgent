@@ -55,3 +55,70 @@ jobs:
           java -version
           mvn -B clean install
         shell: bash
+
+  build-jbr:
+
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        jbr: [ 21, 25 ]
+
+    name: build-jbr${{ matrix.jbr }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find the latest JBR ${{ matrix.jbr }}
+        id: jbr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JBR: ${{ matrix.jbr }}
+        run: |
+          # the highest JBR release of this feature version (the release list is not ordered by version),
+          # and its JBRSDK linux-x64 download from the release notes
+          tag=$(gh api 'repos/JetBrains/JetBrainsRuntime/releases?per_page=100' \
+            --jq '.[] | select(.prerelease == false and .draft == false) | .tag_name' \
+            | grep "^jbr-release-$JBR\." | sort -V | tail -n 1)
+          [ -n "$tag" ] || { echo "No JBR $JBR release found"; exit 1; }
+          url=$(gh api "repos/JetBrains/JetBrainsRuntime/releases/tags/$tag" --jq '.body' \
+            | grep -oE "https://[^)]*/jbrsdk-$JBR[^)/]*-linux-x64-b[0-9.]+\.tar\.gz" | head -n 1)
+          [ -n "$url" ] || { echo "No JBRSDK linux-x64 download in $tag"; exit 1; }
+          echo "Using $tag: $url"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+        shell: bash
+
+      - name: Restore JBR ${{ matrix.jbr }}
+        id: cache-jbr
+        uses: actions/cache/restore@v4
+        with:
+          path: jbr
+          key: ${{ steps.jbr.outputs.tag }}-jbrsdk-linux-x64
+
+      - name: Set up JBR ${{ matrix.jbr }}
+        if: steps.cache-jbr.outputs.cache-hit != 'true'
+        run: |
+          curl -fL --retry 5 --retry-all-errors --retry-delay 10 -o jbr.tar.gz "${{ steps.jbr.outputs.url }}"
+          mkdir jbr
+          tar -xzf jbr.tar.gz -C jbr --strip-components=1
+          rm jbr.tar.gz
+          jbr/bin/java -version
+        shell: bash
+
+      # saved right away, so that the JDK is cached also when the build fails
+      - name: Save JBR ${{ matrix.jbr }}
+        if: steps.cache-jbr.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: jbr
+          key: ${{ steps.jbr.outputs.tag }}-jbrsdk-linux-x64
+
+      - name: Maven install
+        run: |
+          export JAVA_HOME=$PWD/jbr
+          export PATH=$JAVA_HOME/bin:$PATH
+          java -version
+          mvn -B clean install
+        shell: bash
