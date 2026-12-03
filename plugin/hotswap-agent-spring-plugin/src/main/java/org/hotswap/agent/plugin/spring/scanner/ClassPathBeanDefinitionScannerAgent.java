@@ -43,10 +43,10 @@ import org.springframework.core.type.classreading.MetadataReaderFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 
 /**
@@ -57,7 +57,8 @@ import java.util.Set;
 public class ClassPathBeanDefinitionScannerAgent {
     private static AgentLogger LOGGER = AgentLogger.getLogger(ClassPathBeanDefinitionScannerAgent.class);
 
-    private static Map<ClassPathBeanDefinitionScanner, ClassPathBeanDefinitionScannerAgent> instances = new HashMap<>();
+    private static Map<ClassPathBeanDefinitionScanner, ClassPathBeanDefinitionScannerAgent> instances =
+            new ConcurrentHashMap<>();
 
     /**
      * Flag to check reload status.
@@ -124,13 +125,34 @@ public class ClassPathBeanDefinitionScannerAgent {
     /**
      * Initialize base package from ClassPathBeanDefinitionScanner.scan() (hooked by a Transformer)
      *
+     * @param scanner     the scanner
+     * @param basePackage package that Spring will scan
+     */
+    public static void registerBasePackage(ClassPathBeanDefinitionScanner scanner, String basePackage) {
+        for (ClassPathBeanDefinitionScannerAgent scannerAgent : instances.values()) {
+            // such a scanner is known, e.g. a post processor makes a new one each time a reload runs it again
+            if (scannerAgent.basePackages.contains(basePackage) && scannerAgent.registry == scanner.getRegistry()
+                    && scannerAgent.scanner.getClass() == scanner.getClass()) {
+                return;
+            }
+        }
+        getInstance(scanner).registerBasePackage(basePackage);
+    }
+
+    /**
+     * Register a base package of the scanner.
+     *
      * @param basePackage package that Spring will scan
      */
     public void registerBasePackage(String basePackage) {
+        // the plugin already watches a base package of another scanner
+        boolean watched = getInstance(basePackage) != null;
         this.basePackages.add(basePackage);
 
-        PluginManagerInvoker.callPluginMethod(SpringPlugin.class, getClass().getClassLoader(),
-                "registerComponentScanBasePackage", new Class[]{String.class}, new Object[]{basePackage});
+        if (!watched) {
+            PluginManagerInvoker.callPluginMethod(SpringPlugin.class, getClass().getClassLoader(),
+                    "registerComponentScanBasePackage", new Class[]{String.class}, new Object[]{basePackage});
+        }
     }
 
     /**
@@ -142,12 +164,22 @@ public class ClassPathBeanDefinitionScannerAgent {
      * @throws IOException error working with classDefinition
      */
     public static boolean refreshClassAndCheckReload(ClassLoader appClassLoader, String basePackage, String clazzName, byte[] classDefinition) throws IOException {
-        ClassPathBeanDefinitionScannerAgent scannerAgent = getInstance(basePackage);
-        if (scannerAgent == null) {
+        if (getInstance(basePackage) == null) {
             LOGGER.error("basePackage '{}' not associated with any scannerAgent", basePackage);
             return false;
         }
-        return scannerAgent.createBeanDefinitionAndCheckReload(appClassLoader, basePackage, clazzName, classDefinition);
+        // Several scanners may scan the same base package, e.g. a component scan and a scan of MyBatis mappers,
+        // or scans of different bean factories. The scanners of a bean factory are asked until one takes the class.
+        Set<DefaultListableBeanFactory> reloaded = new HashSet<>();
+        for (ClassPathBeanDefinitionScannerAgent scannerAgent : instances.values()) {
+            DefaultListableBeanFactory beanFactory = RegistryUtils.maybeRegistryToBeanFactory(scannerAgent.registry);
+            if (scannerAgent.basePackages.contains(basePackage) && !reloaded.contains(beanFactory)
+                    && scannerAgent.createBeanDefinitionAndCheckReload(appClassLoader, basePackage, clazzName,
+                    classDefinition)) {
+                reloaded.add(beanFactory);
+            }
+        }
+        return !reloaded.isEmpty();
     }
 
     /**
