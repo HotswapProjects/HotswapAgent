@@ -21,6 +21,7 @@ package org.hotswap.agent.plugin.jvm.classinit;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -341,6 +342,8 @@ public class StaticFieldsChangedTest {
         try {
             PluginManager.getInstance().hotswap(second);
             app.rejected("A", () -> PluginManager.getInstance().hotswap(third));
+            // the command of the first redefinition may still wait for its timeout: it must run on this scheduler
+            assertTrue("reloadFlag is not reset", app.waitForReload());
         } finally {
             setScheduler(previous);
             scheduler.stop();

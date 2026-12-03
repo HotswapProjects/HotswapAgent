@@ -133,7 +133,11 @@ class App implements AutoCloseable {
                 return null;
             }
         };
-        ClassInitPlugin.reloadFlag = true;
+        boolean pending;
+        synchronized (ClassInitPlugin.class) {
+            pending = ClassInitPlugin.reloadFlag;
+            ClassInitPlugin.reloadFlag = true;
+        }
         PluginManager.getInstance().getInstrumentation().addTransformer(transformer);
         try {
             redefinition.run();
@@ -144,7 +148,13 @@ class App implements AutoCloseable {
                 PluginManager.getInstance().getScheduler().onClassesRedefined();
                 assertTrue("reloadFlag is not reset", waitForReload());
             } else {
-                ClassInitPlugin.reloadFlag = false;
+                // nothing was scheduled, but a command of an earlier redefinition may still wait: keep its flag,
+                // unless the flag was computed again meanwhile
+                synchronized (ClassInitPlugin.class) {
+                    if (ClassInitPlugin.reloadFlag) {
+                        ClassInitPlugin.reloadFlag = pending;
+                    }
+                }
             }
             return;
         } finally {
@@ -153,7 +163,10 @@ class App implements AutoCloseable {
         throw new AssertionError("the redefinition should be rejected");
     }
 
-    private boolean waitForReload() {
+    /**
+     * Wait until the scheduled commands of ClassInitPlugin have run.
+     */
+    boolean waitForReload() {
         return WaitHelper.waitForCommand(new WaitHelper.Command() {
             @Override
             public boolean result() {
