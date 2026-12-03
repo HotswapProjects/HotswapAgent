@@ -1,10 +1,13 @@
 package org.hotswap.agent.plugin.mybatis;
 
+import org.apache.ibatis.binding.BindingException;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.plugin.mybatis.newmapper.NewXmlUserMapper;
 import org.hotswap.agent.plugin.mybatis.proxy.ProxyReset;
 import org.hotswap.agent.plugin.mybatis.springboot.*;
+import org.hotswap.agent.util.test.WaitHelper;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -97,5 +100,48 @@ public class MybatisSpringBootTest extends BaseTest {
     public void testNewMapper() throws Exception {
         assertEquals("1122", callNewMapper(applicationContext,
                 Application.class.getPackage().getName() + ".NewBootUserMapper"));
+    }
+
+    @Test
+    public void testNewMapperWithXmlInMapperLocations() throws Exception {
+        String className = Application.class.getPackage().getName() + ".NewLocationUserMapper";
+        File xml = createMapperXml("swapXML/NewLocationUserMapper.xml", className);
+        try {
+            assertEquals("1122", callNewMapper(applicationContext, NewXmlUserMapper.class, className));
+        } finally {
+            xml.delete();
+        }
+    }
+
+    @Test
+    public void testNewMapperWithXmlNextToIt() throws Exception {
+        String className = Application.class.getPackage().getName() + ".NewPackageUserMapper";
+        File xml = createMapperXml(className.replace('.', '/') + ".xml", className);
+        try {
+            assertEquals("1122", callNewMapper(applicationContext, NewXmlUserMapper.class, className));
+        } finally {
+            xml.delete();
+        }
+    }
+
+    @Test
+    public void testNewXmlNextToMapper() throws Exception {
+        final BootLateXmlMapper mapper = applicationContext.getBean(BootLateXmlMapper.class);
+        File xml = createMapperXml(BootLateXmlMapper.class.getName().replace('.', '/') + ".xml",
+                BootLateXmlMapper.class.getName());
+        try {
+            assertTrue(WaitHelper.waitForCommand(new WaitHelper.Command() {
+                @Override
+                public boolean result() {
+                    try {
+                        return "1122".equals(mapper.getPhone("jim"));
+                    } catch (BindingException e) {
+                        return false;
+                    }
+                }
+            }, 10000));
+        } finally {
+            xml.delete();
+        }
     }
 }

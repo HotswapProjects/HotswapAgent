@@ -88,7 +88,7 @@ public class MyBatisPlugin {
         }
     }
 
-    @OnResourceFileEvent(path = "/", filter = ".*.xml", events = {FileEvent.MODIFY})
+    @OnResourceFileEvent(path = "/", filter = ".*.xml", events = {FileEvent.CREATE, FileEvent.MODIFY})
     public void registerResourceListeners(URL url) throws URISyntaxException {
         String file = Paths.get(url.toURI()).toFile().getAbsolutePath();
         boolean changed = configurationMap.containsKey(file);
@@ -100,8 +100,29 @@ public class MyBatisPlugin {
             setChangedFile(resourcePath, file);
             changed = true;
         }
+        if (!changed && addMapperXml(appClassLoader, file)) {
+            LOGGER.debug("MyBatisPlugin - new mapper file {}", file);
+            changed = true;
+        }
         if (changed) {
             refresh(500);
+        }
+    }
+
+    /**
+     * Make the next refresh read a new mapper XML of MyBatis-Spring: a file in a directory of the mapper locations,
+     * or next to its mapper interface.
+     *
+     * @return true if a refresh reads the file
+     */
+    public static boolean addMapperXml(ClassLoader appClassLoader, String file) {
+        try {
+            Class<?> proxyClass = Class.forName(SpringMybatisConfigurationProxy.class.getName(), true, appClassLoader);
+            return (Boolean) ReflectionHelper.invoke(null, proxyClass, "addMapperXml", new Class[]{String.class},
+                    file);
+        } catch (ClassNotFoundException e) {
+            LOGGER.error("Unable to add the mapper file {}", e, file);
+            return false;
         }
     }
 

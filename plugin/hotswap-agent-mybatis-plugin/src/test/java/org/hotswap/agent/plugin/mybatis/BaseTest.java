@@ -1,5 +1,6 @@
 package org.hotswap.agent.plugin.mybatis;
 
+import org.apache.ibatis.binding.BindingException;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.jdbc.ScriptRunner;
 import org.hotswap.agent.javassist.ClassPool;
@@ -15,6 +16,8 @@ import java.beans.Introspector;
 import java.io.File;
 import java.io.IOException;
 import java.io.Reader;
+import java.lang.reflect.InvocationTargetException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
@@ -77,9 +80,17 @@ public class BaseTest {
     /**
      * Add a mapper interface that the application does not have yet and call it as soon as it is a bean.
      */
-    protected static Object callNewMapper(final ApplicationContext applicationContext, String className)
+    protected static Object callNewMapper(ApplicationContext applicationContext, String className)
             throws Exception {
-        CtClass ctClass = new ClassPool(true).get(NewUserMapper.class.getName());
+        return callNewMapper(applicationContext, NewUserMapper.class, className);
+    }
+
+    /**
+     * @param template the mapper interface that is copied under the given name
+     */
+    protected static Object callNewMapper(final ApplicationContext applicationContext, Class<?> template,
+                                          String className) throws Exception {
+        CtClass ctClass = new ClassPool(true).get(template.getName());
         ctClass.setName(className);
         File classFile = new File(Resources.getResourceAsFile("application.properties").getParentFile(),
                 className.replace('.', '/') + ".class");
@@ -97,6 +108,12 @@ public class BaseTest {
                         return true;
                     } catch (BeansException e) {
                         return false;
+                    } catch (InvocationTargetException e) {
+                        // the mapper XML is not loaded yet
+                        if (e.getCause() instanceof BindingException) {
+                            return false;
+                        }
+                        throw e;
                     }
                 }
             }, 10000));
@@ -104,5 +121,24 @@ public class BaseTest {
         } finally {
             classFile.delete();
         }
+    }
+
+    /**
+     * Write a mapper XML with the statement of NewXmlUserMapper.
+     *
+     * @param path      the path of the file in the class path
+     * @param namespace the name of the mapper interface
+     */
+    protected static File createMapperXml(String path, String namespace) throws Exception {
+        File xml = new File(Resources.getResourceAsFile("application.properties").getParentFile(), path);
+        Files.write(xml.toPath(), ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\""
+                + " \"http://mybatis.org/dtd/mybatis-3-mapper.dtd\">\n"
+                + "<mapper namespace=\"" + namespace + "\">\n"
+                + "    <select id=\"getPhone\" resultType=\"string\">\n"
+                + "        select phone from `boot_user` where name = #{name}\n"
+                + "    </select>\n"
+                + "</mapper>\n").getBytes(StandardCharsets.UTF_8));
+        return xml;
     }
 }
