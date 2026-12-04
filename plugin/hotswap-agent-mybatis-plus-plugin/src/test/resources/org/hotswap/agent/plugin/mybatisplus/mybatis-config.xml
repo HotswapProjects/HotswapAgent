@@ -24,6 +24,8 @@
 
     <mappers>
         <mapper resource="org/hotswap/agent/plugin/mybatisplus/PlusMapper.xml" />
+        <mapper resource="resultmapref/ReferringMapper.xml" />
+        <mapper resource="resultmapref/ReferredMapper.xml" />
     </mappers>
 
 

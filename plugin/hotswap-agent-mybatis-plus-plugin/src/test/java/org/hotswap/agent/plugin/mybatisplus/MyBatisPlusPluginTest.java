@@ -139,4 +139,13 @@ public class MyBatisPlusPluginTest extends BaseTest {
             assertNull(user.getId());
         }
     }
+
+    @Test
+    public void testResultMapOfLaterMapper() {
+        // ReferringMapper.xml refers to a result map of ReferredMapper.xml, which is parsed after it
+        try (SqlSession sqlSession = sqlSessionFactory.openSession()) {
+            PlusUser user = sqlSession.selectOne("referring.getUser", "User1");
+            assertEquals("User1", user.getName1());
+        }
+    }
 }

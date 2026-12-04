@@ -6,5 +6,7 @@
 <configuration>
     <mappers>
         <mapper resource="configlocation/ConfigFileMapper.xml"/>
+        <mapper resource="resultmapref/ReferringMapper.xml"/>
+        <mapper resource="resultmapref/ReferredMapper.xml"/>
     </mappers>
 </configuration>
