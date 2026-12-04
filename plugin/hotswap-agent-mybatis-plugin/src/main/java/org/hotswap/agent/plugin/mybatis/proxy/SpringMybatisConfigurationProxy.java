@@ -34,6 +34,7 @@ public class SpringMybatisConfigurationProxy {
         for (SpringMybatisConfigurationProxy wrapper : proxiedConfigurations.values())
             try {
                 ConfigurationCaller.clearLoadedResources(wrapper.configuration);
+                ConfigurationCaller.clearIncompleteElements(wrapper.configuration);
                 wrapper.refreshProxiedConfiguration();
                 SpringMapperFactoryBean.reload();
             } catch (Exception e) {
