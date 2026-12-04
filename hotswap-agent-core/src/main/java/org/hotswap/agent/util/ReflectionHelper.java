@@ -107,9 +107,10 @@ public class ReflectionHelper {
 
     /**
      * Convenience wrapper to reflection method invoke API. Invoke the method and
-     * hide checked exceptions.
+     * hide checked exceptions. The method may be declared in a superclass of the
+     * target, also as a non-public one.
      *
-     * @param target     object to invoke the method on (or null for static methods)
+     * @param target     object to invoke the method on
      * @param methodName method name
      * @return invocation result or null
      * @throws IllegalArgumentException if method not found
@@ -117,7 +118,21 @@ public class ReflectionHelper {
      *                                  invoked method)
      */
     public static Object invoke(Object target, String methodName) {
-        return invoke(target, target.getClass(), methodName, new Class[] {});
+        Class<?> clazz = target.getClass();
+        try {
+            clazz.getMethod(methodName);
+        } catch (NoSuchMethodException e) {
+            for (Class<?> c = clazz; c != null; c = c.getSuperclass()) {
+                try {
+                    c.getDeclaredMethod(methodName);
+                    clazz = c;
+                    break;
+                } catch (NoSuchMethodException e1) {
+                    // ignore
+                }
+            }
+        }
+        return invoke(target, clazz, methodName, new Class[] {});
     }
 
     public static Object invokeConstructor(String className, ClassLoader cl, Class<?>[] parameterTypes,

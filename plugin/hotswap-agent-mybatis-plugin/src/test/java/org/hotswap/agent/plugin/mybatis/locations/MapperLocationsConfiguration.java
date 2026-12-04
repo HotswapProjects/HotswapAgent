@@ -35,7 +35,7 @@ import org.springframework.jdbc.datasource.SimpleDriverDataSource;
 
 /**
  * MyBatis-Spring without Spring Boot: the SqlSessionFactoryBean has no configuration set, it creates one, and the
- * mapper XML is not next to its interface.
+ * mapper XML is not next to its interface. The factory bean is a subclass of SqlSessionFactoryBean.
  */
 @Configuration
 public class MapperLocationsConfiguration {
@@ -61,7 +61,7 @@ public class MapperLocationsConfiguration {
 
     @Bean
     public SqlSessionFactoryBean sqlSessionFactory(DataSource dataSource) {
-        SqlSessionFactoryBean factoryBean = new SqlSessionFactoryBean();
+        SqlSessionFactoryBean factoryBean = new SqlSessionFactoryBean() {};
         factoryBean.setDataSource(dataSource);
         factoryBean.setMapperLocations(new ClassPathResource(MAPPER_RESOURCE));
         factoryBean.setPlugins(new UpdateInterceptor());
