@@ -142,7 +142,12 @@ public class ConfigurationProxy {
     private class ConfigurationHandler implements MethodHandler {
         @Override
         public Object invoke(Object self, Method overridden, Method forwarder, Object[] args) throws Throwable {
-            return overridden.invoke(configuration, args);
+            try {
+                return overridden.invoke(configuration, args);
+            } catch (InvocationTargetException e) {
+                // MyBatis catches the exceptions of the configuration, e.g. of a result map not parsed yet
+                throw e.getCause();
+            }
         }
 
         ConfigurationProxy owner() {

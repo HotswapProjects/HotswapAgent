@@ -19,6 +19,17 @@ public class ConfigurationCaller {
     }
 
     /**
+     * Forgets the elements that wait for one not parsed yet, e.g. a statement for its result map. A reload parses
+     * them again, and one left from an earlier version of a file may never be resolved and fail every statement.
+     */
+    public static void clearIncompleteElements(Configuration configuration) {
+        configuration.getIncompleteStatements().clear();
+        configuration.getIncompleteResultMaps().clear();
+        configuration.getIncompleteCacheRefs().clear();
+        configuration.getIncompleteMethods().clear();
+    }
+
+    /**
      * A mapper XML next to its mapper interface, e.g. com/app/UserMapper.xml, is read when the mapper is added.
      *
      * @return true if the file is next to a mapper interface of the configuration

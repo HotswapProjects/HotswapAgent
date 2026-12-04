@@ -100,6 +100,15 @@ public class MybatisSpringConfigLocationTest extends BaseTest {
     }
 
     @Test
+    public void fixedMapperXmlOfConfigFileIsUsed() throws Exception {
+        // the statement waits for a result map that does not exist, until the file is fixed
+        swapMapper("configlocation/ConfigFileMapperBroken.xml", "ConfigFileMapper.xml");
+        swapMapper("configlocation/ConfigFileMapper1.xml", "ConfigFileMapper.xml");
+
+        assertEquals("User1", configFileMapper.getUserXML("User1").getName1());
+    }
+
+    @Test
     public void changedMapperInterfaceIsUsed() throws Exception {
         assertEquals("User1", mapper.getUser("User1").getName1());
 
