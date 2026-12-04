@@ -209,6 +209,15 @@ public class MyBatisPlusTransformers {
                     }
                 }
             });
+
+            // The inherited build(Configuration) reads the field of SqlSessionFactoryBuilder, not this one.
+            ctClass.addMethod(CtNewMethod.make(
+                    "public org.apache.ibatis.session.SqlSessionFactory build(org.apache.ibatis.session.Configuration config) {" +
+                            "if (this." + FACTORYBEAN_FIELD + " != null) {" +
+                            "config = " + PlusSqlSessionFactoryBeanCaller.class.getName() + ".proxyPlusConfiguration(this." + FACTORYBEAN_FIELD + ", config);" +
+                            "}" +
+                            "return super.build(config);" +
+                            "}", ctClass));
         }
 
         LOGGER.debug("com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder patched.");
@@ -233,7 +242,7 @@ public class MyBatisPlusTransformers {
 
         if (ClassUtils.fieldExists(ctClass, "sqlSessionFactoryBuilder")) {
             CtMethod buildSqlSessionFactoryM = ctClass.getDeclaredMethod("buildSqlSessionFactory");
-            buildSqlSessionFactoryM.insertAfter("{" +
+            buildSqlSessionFactoryM.insertBefore("{" +
                     PlusSqlSessionFactoryBeanCaller.class.getName() + ".setPlusFactoryBean(this.sqlSessionFactoryBuilder, this);" +
                     "}");
         } else {

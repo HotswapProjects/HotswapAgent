@@ -3,7 +3,6 @@ package org.hotswap.agent.plugin.mybatis.transformers;
 import org.apache.ibatis.session.Configuration;
 import org.apache.ibatis.session.SqlSessionFactoryBuilder;
 import org.hotswap.agent.util.ReflectionHelper;
-import org.mybatis.spring.SqlSessionFactoryBean;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 
@@ -22,7 +21,7 @@ public class SqlSessionFactoryBeanCaller {
     private static final Pattern MAPPER = Pattern.compile("<mapper\\s[^>]*namespace\\s*=");
 
     public static Configuration proxyConfiguration(Object factoryBean, Configuration configuration) {
-        return (Configuration) ReflectionHelper.invoke(factoryBean, SqlSessionFactoryBean.class,
+        return (Configuration) ReflectionHelper.invoke(factoryBean, factoryBean.getClass(),
                 MyBatisTransformers.CONFIGURATION_PROXY_METHOD, new Class[] {Configuration.class}, configuration);
     }
 
