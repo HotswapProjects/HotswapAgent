@@ -327,7 +327,8 @@ public class ClassInitPlugin {
         Set<String> declared = new HashSet<>();
         Set<String> existing = new HashSet<>();
         for (CtField field : ctClass.getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers())) {
+            // skip the initial values of new instance fields added by InstanceInitPlugin
+            if (Modifier.isStatic(field.getModifiers()) && !InstanceInitPlugin.isMarker(field)) {
                 declared.add(field.getName());
                 try {
                     originalClass.getDeclaredField(field.getName());
@@ -595,7 +596,7 @@ public class ClassInitPlugin {
     }
 
 
-    private static boolean isSyntheticClass(Class<?> classBeingRedefined) {
+    static boolean isSyntheticClass(Class<?> classBeingRedefined) {
         return classBeingRedefined.getSimpleName().contains("$$_javassist")
                 || classBeingRedefined.getSimpleName().contains("$$_jvst")
                 || Proxy.isProxyClass(classBeingRedefined)

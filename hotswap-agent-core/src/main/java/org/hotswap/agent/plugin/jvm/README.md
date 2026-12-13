@@ -105,3 +105,44 @@ after timeout (150ms).
 Versions of `<clinit>` are compared by digests of its statements, see `StaticInitializer`. The digests are updated only after
 a successful redefinition, see `RedefinitionCounter`. JBR allows `$$ha$clinit` to write `static final` fields, compiled methods
 use the new values.
+
+InstanceInit
+====================
+Initialize new instance fields of existing instances. When a field is added to a class, or its type changes between a
+primitive type and another type, DCEVM leaves it `0`, `false` or `null` in the instances which exist already, their
+constructors do not run again.
+InstanceInit gives the field the value of its initializer if the initializer is a constant:
+
+    int count = 10;
+    long id = 1234567890123L;
+    String name = "abc";        // the same interned instance as in a new object
+    Integer boxed = 1000;       // Integer.valueOf(1000), like in a new object
+
+Supported are primitive types, `String` and the boxes of primitive types (`Integer`, `Long`, `Character`, ...).
+The value must be the same in all constructors which do not call another constructor of the class (`this(...)`), which
+is true of a field initializer. The first assignment of the field in a constructor counts, and only if it runs on every
+path to the end of the constructor: `if (b) { x = 10; }` and an assignment in a loop or in a `try` block are not used.
+When the constructor assigns the field again later, the first assignment counts.
+
+Known issues
+---------------
+* Requires JBR which supports the initial values of new fields. On another JVM the fields stay empty, nothing else
+  changes.
+* A field whose type changes from a reference type to another reference type (`String` to `Integer`) keeps the old
+  reference if it is an instance of the new type, otherwise it is `null`. The initializer is not used.
+* Other initializers are not run, the field stays empty: `List<String> list = new ArrayList<>();`,
+  `int n = compute();`, `int n = a + b;` (unless the compiler folds it into a constant), a value of a constructor
+  parameter or a value differing between constructors.
+* The code of the constructors is not run, so state computed from the field (another field, a registration, ...) is not
+  updated.
+
+#### Implementation notes:
+For each new field initialized by a constant, the plugin adds a static field `$$ha$fld_init$<name>` with a
+`ConstantValue` attribute to the new version of the class:
+
+    private static final synthetic int $$ha$fld_init$count = 10;
+
+The type of the field is the type of the new field, `int` for `Integer` etc. JBR stores the value into the new field of
+each instance when it updates the instances to the new layout, boxed values are created by `valueOf()`. Zero
+primitive values are left out, the field is zero anyway. The static fields stay in the class until the next
+redefinition, which removes them.
