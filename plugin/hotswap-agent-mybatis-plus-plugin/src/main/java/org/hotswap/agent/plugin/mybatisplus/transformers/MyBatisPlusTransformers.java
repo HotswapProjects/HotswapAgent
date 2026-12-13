@@ -223,7 +223,8 @@ public class MyBatisPlusTransformers {
         LOGGER.debug("com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder patched.");
     }
 
-    @OnClassLoadEvent(classNameRegexp = "com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean")
+    // MyBatis-Plus 3.5.17 moved the factory bean from extension.spring to spring.
+    @OnClassLoadEvent(classNameRegexp = "com.baomidou.mybatisplus.(extension.)?spring.MybatisSqlSessionFactoryBean")
     public static void patchPlusSqlSessionFactoryBean(CtClass ctClass, ClassPool classPool) throws NotFoundException, CannotCompileException {
         MyBatisRefreshCommands.isMybatisPlus = true;
         CtClass booleanClass = classPool.get(boolean.class.getName());
@@ -288,7 +289,7 @@ public class MyBatisPlusTransformers {
             );
         }
 
-        LOGGER.debug("com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean patched.");
+        LOGGER.debug("{} patched.", ctClass.getName());
     }
 
     @OnClassLoadEvent(classNameRegexp = "com.baomidou.mybatisplus.core.MybatisConfiguration\\$StrictMap")

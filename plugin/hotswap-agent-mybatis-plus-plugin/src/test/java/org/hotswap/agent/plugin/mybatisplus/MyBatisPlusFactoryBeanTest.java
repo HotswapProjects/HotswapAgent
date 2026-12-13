@@ -24,20 +24,23 @@ import java.io.IOException;
 
 import javax.sql.DataSource;
 
+import org.apache.ibatis.session.SqlSessionFactory;
 import org.hotswap.agent.plugin.mybatis.proxy.SpringProxyReset;
 import org.hotswap.agent.plugin.mybatisplus.mapper.PlusMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.BeanWrapper;
+import org.springframework.beans.BeanWrapperImpl;
+import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
-
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import org.springframework.util.ClassUtils;
 
 /**
  * A changed mapper XML is used when the application builds its own MybatisSqlSessionFactoryBean and sets no
@@ -75,12 +78,17 @@ public class MyBatisPlusFactoryBeanTest extends BaseTest {
     @TestConfiguration
     static class FactoryBeanConfiguration {
         @Bean
-        public MybatisSqlSessionFactoryBean sqlSessionFactory(DataSource dataSource) throws IOException {
-            MybatisSqlSessionFactoryBean factoryBean = new MybatisSqlSessionFactoryBean();
-            factoryBean.setDataSource(dataSource);
-            factoryBean.setMapperLocations(new PathMatchingResourcePatternResolver()
+        @SuppressWarnings("unchecked")
+        public FactoryBean<SqlSessionFactory> sqlSessionFactory(DataSource dataSource) throws IOException {
+            // MyBatis-Plus 3.5.17 moved the factory bean from extension.spring to spring.
+            String className = ClassUtils.isPresent("com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean", null)
+                    ? "com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean"
+                    : "com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean";
+            BeanWrapper factoryBean = new BeanWrapperImpl(ClassUtils.resolveClassName(className, null));
+            factoryBean.setPropertyValue("dataSource", dataSource);
+            factoryBean.setPropertyValue("mapperLocations", new PathMatchingResourcePatternResolver()
                     .getResources("classpath:org/hotswap/agent/plugin/mybatisplus/*Mapper.xml"));
-            return factoryBean;
+            return (FactoryBean<SqlSessionFactory>) factoryBean.getWrappedInstance();
         }
     }
 }
