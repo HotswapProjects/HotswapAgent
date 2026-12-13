@@ -13,6 +13,7 @@ function test {
     mvn -Dorg.mybatis.plus.version=$1 clean package -e
 }
 
+test 3.5.18
 test 3.5.8
 test 3.5.7
 test 3.5.6
