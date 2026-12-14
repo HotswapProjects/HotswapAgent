@@ -2,12 +2,16 @@ package org.hotswap.agent.plugin.mybatisplus.proxy;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import org.apache.ibatis.builder.BaseBuilder;
+import org.apache.ibatis.parsing.XNode;
+import org.apache.ibatis.parsing.XPathParser;
 import org.apache.ibatis.session.Configuration;
 import org.hotswap.agent.javassist.util.proxy.MethodHandler;
 import org.hotswap.agent.javassist.util.proxy.ProxyFactory;
+import org.hotswap.agent.javassist.util.proxy.ProxyObject;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.plugin.mybatis.proxy.SpringMybatisConfigurationProxy;
 import org.hotswap.agent.plugin.mybatis.transformers.MyBatisTransformers;
+import org.hotswap.agent.plugin.mybatis.transformers.XPathParserCaller;
 import org.hotswap.agent.plugin.mybatisplus.transformers.MybatisPlusConfigurationCaller;
 import org.hotswap.agent.util.ReflectionHelper;
 
@@ -74,26 +78,67 @@ public class ConfigurationPlusProxy {
             ProxyFactory factory = new ProxyFactory();
             factory.setSuperclass(origConfiguration.getClass());
 
-            MethodHandler handler = new MethodHandler() {
-                @Override
-                public Object invoke(Object self, Method overridden, Method forwarder,
-                                     Object[] args) throws Throwable {
-                    try {
-                        return overridden.invoke(configuration, args);
-                    } catch (InvocationTargetException e) {
-                        // MyBatis catches the exceptions of the configuration, e.g. of a result map not parsed yet
-                        throw e.getCause();
-                    }
-                }
-            };
-
             try {
-                proxyInstance = (Configuration) factory.create(new Class[0], null, handler);
+                proxyInstance = (Configuration) factory.create(new Class[0], null, new ConfigurationHandler());
             } catch (Exception e) {
                 throw new Error("Unable instantiate Configuration proxy", e);
             }
         }
         return proxyInstance;
+    }
+
+    /**
+     * Returns the ConfigurationPlusProxy that made the given proxy in {@link #proxy(Configuration)}, or null if the
+     * configuration is not such a proxy.
+     */
+    public static ConfigurationPlusProxy of(Configuration configuration) {
+        if (configuration instanceof ProxyObject) {
+            MethodHandler handler = ((ProxyObject) configuration).getHandler();
+            if (handler instanceof ConfigurationHandler) {
+                return ((ConfigurationHandler) handler).owner();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The configuration the proxy passes the calls to. The fields of the proxy itself are not used.
+     */
+    public Configuration getConfiguration() {
+        return configuration;
+    }
+
+    /**
+     * Parses the mappers of the configuration file again, as the file is now.
+     */
+    public void reloadMappers() {
+        XPathParser parser = (XPathParser) ReflectionHelper.get(configBuilder, "parser");
+        XPathParserCaller.refreshDocument(parser);
+        String method = "mappersElement";
+        try {
+            configBuilder.getClass().getDeclaredMethod(method, XNode.class);
+        } catch (NoSuchMethodException e) {
+            // older versions
+            method = "mapperElement";
+        }
+        ReflectionHelper.invoke(configBuilder, configBuilder.getClass(), method, new Class[]{XNode.class},
+                parser.evalNode("/configuration/mappers"));
+    }
+
+    private class ConfigurationHandler implements MethodHandler {
+        @Override
+        public Object invoke(Object self, Method overridden, Method forwarder, Object[] args) throws Throwable {
+            try {
+                return overridden.invoke(configuration, args);
+            } catch (InvocationTargetException e) {
+                // MyBatis catches the exceptions of the configuration, e.g. of a result map not parsed yet
+                throw e.getCause();
+            }
+        }
+
+        ConfigurationPlusProxy owner() {
+            return ConfigurationPlusProxy.this;
+        }
     }
 
     public static boolean isMybatisEntity(Class<?> clazz) {
