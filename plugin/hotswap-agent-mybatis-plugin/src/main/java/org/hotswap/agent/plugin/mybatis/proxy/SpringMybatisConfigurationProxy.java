@@ -67,11 +67,15 @@ public class SpringMybatisConfigurationProxy {
         } catch (IllegalArgumentException e) {
             // MyBatis-Spring before 1.3.0 has no configuration in the factory bean
         }
+        // The factory bean does not parse its configLocation into this configuration again.
+        reloadConfigLocationMappers();
+        SqlSessionFactoryBeanCaller.buildSqlSessionFactory(this.sqlSessionFactoryBean);
+    }
+
+    protected void reloadConfigLocationMappers() {
         if (this.configLocationProxy != null) {
-            // The factory bean does not parse its configLocation into this configuration again.
             this.configLocationProxy.reloadMappers();
         }
-        SqlSessionFactoryBeanCaller.buildSqlSessionFactory(this.sqlSessionFactoryBean);
     }
 
     private Object sqlSessionFactoryBean;
