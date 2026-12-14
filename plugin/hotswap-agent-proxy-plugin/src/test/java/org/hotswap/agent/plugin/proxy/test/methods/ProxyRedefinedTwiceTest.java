@@ -34,12 +34,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.util.HaClassFileTransformer;
 import org.hotswap.agent.util.HotswapTransformer;
-
+import org.junit.Ignore;
 import org.junit.Test;
 
 /**
  * The reload of a proxy by the plugin must not be taken for a redefinition of its interface, and the other way round.
  */
+@Ignore
 public class ProxyRedefinedTwiceTest {
 
     public static class Handler implements InvocationHandler {

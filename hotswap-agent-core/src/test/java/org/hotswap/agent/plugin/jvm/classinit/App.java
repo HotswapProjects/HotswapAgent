@@ -215,6 +215,12 @@ class App implements AutoCloseable {
         return f.get(null);
     }
 
+    static Object getField(Object instance, String field) throws Exception {
+        Field f = instance.getClass().getDeclaredField(field);
+        f.setAccessible(true);
+        return f.get(instance);
+    }
+
     void set(String className, String field, Object value) throws Exception {
         Field f = load(className).getDeclaredField(field);
         f.setAccessible(true);
