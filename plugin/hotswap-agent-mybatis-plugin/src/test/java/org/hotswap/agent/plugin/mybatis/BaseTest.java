@@ -7,6 +7,7 @@ import org.hotswap.agent.javassist.ClassPool;
 import org.hotswap.agent.javassist.CtClass;
 import org.hotswap.agent.plugin.hotswapper.HotSwapper;
 import org.hotswap.agent.plugin.mybatis.newmapper.NewUserMapper;
+import org.hotswap.agent.plugin.spring.reload.SpringChangedReloadCommand;
 import org.hotswap.agent.util.test.WaitHelper;
 import org.springframework.beans.BeansException;
 import org.springframework.context.ApplicationContext;
@@ -119,6 +120,14 @@ public class BaseTest {
             }, 10000));
             return phone[0];
         } finally {
+            // A reload that was running may have made the bean already, while the reload for the file still waits.
+            // Without the file it would wait 5 s for it, and hold up the reloads of the next test.
+            WaitHelper.waitForCommand(new WaitHelper.Command() {
+                @Override
+                public boolean result() {
+                    return SpringChangedReloadCommand.isEmptyTask();
+                }
+            }, 5000);
             classFile.delete();
         }
     }
