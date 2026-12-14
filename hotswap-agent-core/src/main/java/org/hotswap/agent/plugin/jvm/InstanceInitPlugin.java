@@ -22,6 +22,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
@@ -58,8 +59,9 @@ import org.hotswap.agent.logging.AgentLogger;
  * DCEVM leaves a new instance field (or a field whose type changed) zero in the existing instances. JBR stores a
  * different value if the new version of the class declares a static field {@value #FIELD_INIT_PREFIX}&lt;name&gt; with
  * a ConstantValue attribute. The plugin adds these fields for the new fields which are initialized by a constant in
- * every constructor: <code>int count = 10;</code>, <code>String name = "abc";</code>, <code>Integer boxed = 10;</code>.
- * The constructors themselves are not run.
+ * every constructor: <code>int count = 10;</code>, <code>String name = "abc";</code>, <code>Integer boxed = 10;</code>,
+ * <code>Object o = "abc";</code>, <code>Number n = 10L;</code>, <code>Color color = Color.RED;</code>,
+ * <code>Class&lt;?&gt; type = Foo.class;</code>. The constructors themselves are not run.
  *
  * @author Vladimir Dvorak
  */
@@ -76,6 +78,21 @@ public class InstanceInitPlugin {
     static final String FIELD_INIT_PREFIX = "$$ha$fld_init$";
 
     private static final String STRING_DESCRIPTOR = "Ljava/lang/String;";
+    private static final String OBJECT_DESCRIPTOR = "Ljava/lang/Object;";
+    private static final String CLASS_DESCRIPTOR = "Ljava/lang/Class;";
+    private static final String NUMBER_DESCRIPTOR = "Ljava/lang/Number;";
+    private static final String COMPARABLE_DESCRIPTOR = "Ljava/lang/Comparable;";
+    private static final String SERIALIZABLE_DESCRIPTOR = "Ljava/io/Serializable;";
+    private static final String CONSTABLE_DESCRIPTOR = "Ljava/lang/constant/Constable;";
+    private static final String CONSTANT_DESC_DESCRIPTOR = "Ljava/lang/constant/ConstantDesc;";
+
+    // types of fields JBR gives a String marker value as a String: String and its supertypes
+    private static final Set<String> STRING_TYPES = new HashSet<>(Arrays.asList(STRING_DESCRIPTOR, OBJECT_DESCRIPTOR,
+            "Ljava/lang/CharSequence;", COMPARABLE_DESCRIPTOR, SERIALIZABLE_DESCRIPTOR, CONSTABLE_DESCRIPTOR,
+            CONSTANT_DESC_DESCRIPTOR));
+
+    // box class name -> name of its primitive type, for primitive class literals (int.class is Integer.TYPE)
+    private static final Map<String, String> PRIMITIVE_CLASSES = new HashMap<>();
 
     // descriptor of a box class -> descriptor of its primitive type
     private static final Map<String, String> BOXES = new HashMap<>();
@@ -89,6 +106,50 @@ public class InstanceInitPlugin {
         BOXES.put("Ljava/lang/Long;", "J");
         BOXES.put("Ljava/lang/Float;", "F");
         BOXES.put("Ljava/lang/Double;", "D");
+
+        PRIMITIVE_CLASSES.put("java.lang.Boolean", "boolean");
+        PRIMITIVE_CLASSES.put("java.lang.Byte", "byte");
+        PRIMITIVE_CLASSES.put("java.lang.Character", "char");
+        PRIMITIVE_CLASSES.put("java.lang.Short", "short");
+        PRIMITIVE_CLASSES.put("java.lang.Integer", "int");
+        PRIMITIVE_CLASSES.put("java.lang.Long", "long");
+        PRIMITIVE_CLASSES.put("java.lang.Float", "float");
+        PRIMITIVE_CLASSES.put("java.lang.Double", "double");
+        PRIMITIVE_CLASSES.put("java.lang.Void", "void");
+    }
+
+    /**
+     * The initial value of a new field: the type and the ConstantValue of its marker field.
+     */
+    static final class InitialValue {
+        // descriptor of the marker field
+        final String markerDescriptor;
+        // Integer for int, short, byte, char and boolean, Long, Float, Double or String
+        final Object constant;
+
+        InitialValue(String markerDescriptor, Object constant) {
+            this.markerDescriptor = markerDescriptor;
+            this.constant = constant;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof InitialValue)) {
+                return false;
+            }
+            InitialValue other = (InitialValue) o;
+            return markerDescriptor.equals(other.markerDescriptor) && constant.equals(other.constant);
+        }
+
+        @Override
+        public int hashCode() {
+            return markerDescriptor.hashCode() * 31 + constant.hashCode();
+        }
+
+        @Override
+        public String toString() {
+            return markerDescriptor + "=" + constant;
+        }
     }
 
     @OnClassLoadEvent(classNameRegexp = ".*", events = LoadEvent.REDEFINE)
@@ -109,13 +170,13 @@ public class InstanceInitPlugin {
 
     /**
      * @return the instance fields of the new version which are new or whose type changed, of a type which can be
-     * initialized: primitive, String or box
+     * initialized: primitive or a class type (not an array)
      */
     static Set<String> newFields(CtClass ctClass, Class<?> originalClass) {
         Set<String> fields = new LinkedHashSet<>();
         for (CtField field : ctClass.getDeclaredFields()) {
             int flags = field.getFieldInfo2().getAccessFlags();
-            if ((flags & (AccessFlag.STATIC | AccessFlag.SYNTHETIC)) != 0 || markerDescriptor(field) == null) {
+            if ((flags & (AccessFlag.STATIC | AccessFlag.SYNTHETIC)) != 0 || !canBeInitialized(field.getSignature())) {
                 continue;
             }
             try {
@@ -136,33 +197,32 @@ public class InstanceInitPlugin {
 
     /**
      * @param fields names of instance fields of the class
-     * @return the constant each field is initialized with in all constructors which do not call another constructor
-     * of the class, by field name. Integer for int, short, byte, char and boolean, Long, Float, Double or String. Boxed
-     * fields are given the value of the primitive type. A field initialized differently is left out.
+     * @return the value each field is initialized with in all constructors which do not call another constructor of
+     * the class, by field name. A field initialized differently is left out.
      */
-    static Map<String, Object> initialValues(CtClass ctClass, Set<String> fields) throws CannotCompileException {
-        Map<String, Object> values = null;
+    static Map<String, InitialValue> initialValues(CtClass ctClass, Set<String> fields) throws CannotCompileException {
+        Map<String, InitialValue> values = null;
         for (CtConstructor constructor : ctClass.getDeclaredConstructors()) {
             if (!constructor.callsSuper()) {
                 // the fields are initialized by the called constructor
                 continue;
             }
-            Map<String, Object> constructorValues = initialValues(ctClass, constructor.getMethodInfo2(), fields);
+            Map<String, InitialValue> constructorValues = initialValues(ctClass, constructor.getMethodInfo2(), fields);
             if (values == null) {
                 values = constructorValues;
             } else {
                 values.entrySet().retainAll(constructorValues.entrySet());
             }
         }
-        return values != null ? values : Collections.<String, Object>emptyMap();
+        return values != null ? values : Collections.<String, InitialValue>emptyMap();
     }
 
     /**
      * @return the constants the fields are first assigned in the constructor, if the assignment runs on every path to a
      * normal return and no other assignment of the field can run before it
      */
-    private static Map<String, Object> initialValues(CtClass ctClass, MethodInfo constructor, Set<String> fields) {
-        Map<String, Object> values = new LinkedHashMap<>();
+    private static Map<String, InitialValue> initialValues(CtClass ctClass, MethodInfo constructor, Set<String> fields) {
+        Map<String, InitialValue> values = new LinkedHashMap<>();
         CodeAttribute code = constructor.getCodeAttribute();
         if (code == null) {
             return values;
@@ -171,7 +231,7 @@ public class InstanceInitPlugin {
         // field -> positions of its assignments, in the order of the code
         Map<String, List<Integer>> assignments = new HashMap<>();
         // field -> the constant of the first assignment and the position of its aload_0
-        Map<String, Object> candidates = new LinkedHashMap<>();
+        Map<String, InitialValue> candidates = new LinkedHashMap<>();
         Map<String, Integer> starts = new HashMap<>();
         List<Integer> returns = new ArrayList<>();
         CodeIterator it = code.iterator();
@@ -191,7 +251,7 @@ public class InstanceInitPlugin {
                         positions.add(pos);
                         if (positions.size() == 1) {
                             int[] start = new int[1];
-                            Object value = assignedConstant(it, cp, previous, cp.getFieldrefType(index), start);
+                            InitialValue value = assignedValue(ctClass, it, cp, previous, cp.getFieldrefType(index), start);
                             if (value != null) {
                                 candidates.put(name, value);
                                 starts.put(name, start[0]);
@@ -207,7 +267,7 @@ public class InstanceInitPlugin {
                 return values;
             }
             ControlFlow flow = new ControlFlow(ctClass, constructor);
-            for (Map.Entry<String, Object> candidate : candidates.entrySet()) {
+            for (Map.Entry<String, InitialValue> candidate : candidates.entrySet()) {
                 String name = candidate.getKey();
                 if (alwaysFirst(flow, starts.get(name), assignments.get(name), returns)) {
                     values.put(name, candidate.getValue());
@@ -279,37 +339,161 @@ public class InstanceInitPlugin {
     }
 
     /**
-     * Recognize <code>aload_0; constant; [Box.valueOf]; putfield</code>.
+     * Recognize the value assigned by the instructions before <code>putfield</code>:
+     * <ul>
+     * <li><code>aload_0; constant</code> - a primitive constant, a String into String or its supertype</li>
+     * <li><code>aload_0; constant; Box.valueOf</code> - a box into the box or its supertype</li>
+     * <li><code>aload_0; getstatic E.X</code> - an enum constant into a field of the enum type</li>
+     * <li><code>aload_0; ldc Foo.class</code> or <code>aload_0; getstatic Integer.TYPE</code> - a class literal</li>
+     * </ul>
+     * The supported combinations are those JBR recognizes from the type of the field and of its marker.
      *
      * @param start receives the position of aload_0
-     * @return the constant of the primitive type of the marker or null
+     * @return the value or null
      */
-    private static Object assignedConstant(CodeIterator it, ConstPool cp, int[] previous, String fieldDescriptor, int[] start) {
-        String markerDescriptor = markerDescriptor(fieldDescriptor);
-        if (markerDescriptor == null) {
+    private static InitialValue assignedValue(CtClass ctClass, CodeIterator it, ConstPool cp, int[] previous,
+                                              String fieldDescriptor, int[] start) {
+        if (isPrimitive(fieldDescriptor)) {
+            return constantAssignment(it, cp, previous, 0, fieldDescriptor, start);
+        }
+        int pos = previous[0];
+        if (pos < 0) {
             return null;
         }
-        int i = 0;
-        if (BOXES.containsKey(fieldDescriptor)) {
-            int pos = previous[i++];
-            if (pos < 0 || it.byteAt(pos) != Opcode.INVOKESTATIC) {
+        switch (it.byteAt(pos)) {
+            case Opcode.INVOKESTATIC: {
+                String primitive = boxedPrimitive(cp, it.u16bitAt(pos + 1));
+                if (primitive == null || !isBoxAssignable(primitive, fieldDescriptor)) {
+                    return null;
+                }
+                return constantAssignment(it, cp, previous, 1, primitive, start);
+            }
+            case Opcode.GETSTATIC: {
+                String value = staticConstant(ctClass, cp, it.u16bitAt(pos + 1), fieldDescriptor);
+                return value != null ? referenceAssignment(it, previous, value, start) : null;
+            }
+            case Opcode.LDC:
+            case Opcode.LDC_W: {
+                int index = it.byteAt(pos) == Opcode.LDC ? it.byteAt(pos + 1) : it.u16bitAt(pos + 1);
+                if (cp.getTag(index) == ConstPool.CONST_Class) {
+                    if (!fieldDescriptor.equals(CLASS_DESCRIPTOR)) {
+                        return null;
+                    }
+                    // JBR resolves the internal name, "a/b/C" or "[La/b/C;", by the loader of the class
+                    String name = cp.getClassInfoByDescriptor(index);
+                    if (name.charAt(0) == 'L') {
+                        name = name.substring(1, name.length() - 1);
+                    }
+                    return referenceAssignment(it, previous, name, start);
+                }
+                if (STRING_TYPES.contains(fieldDescriptor)) {
+                    return constantAssignment(it, cp, previous, 0, STRING_DESCRIPTOR, start);
+                }
                 return null;
             }
-            int index = it.u16bitAt(pos + 1);
-            if (cp.getTag(index) != ConstPool.CONST_Methodref
-                    || !Descriptor.toJvmName(cp.getMethodrefClassName(index)).equals(fieldDescriptor.substring(1, fieldDescriptor.length() - 1))
-                    || !cp.getMethodrefName(index).equals("valueOf")
-                    || !cp.getMethodrefType(index).equals("(" + markerDescriptor + ")" + fieldDescriptor)) {
+            default:
                 return null;
-            }
         }
-        int constantPos = previous[i++];
-        if (constantPos < 0 || previous[i] < 0 || it.byteAt(previous[i]) != Opcode.ALOAD_0) {
+    }
+
+    /**
+     * @param i index in previous of the constant instruction, aload_0 is before it
+     */
+    private static InitialValue constantAssignment(CodeIterator it, ConstPool cp, int[] previous, int i,
+                                                   String markerDescriptor, int[] start) {
+        int constantPos = previous[i];
+        if (constantPos < 0 || previous[i + 1] < 0 || it.byteAt(previous[i + 1]) != Opcode.ALOAD_0) {
             return null;
         }
-        start[0] = previous[i];
         Object value = constant(it, cp, constantPos);
-        return value != null && sameKind(value, markerDescriptor) ? value : null;
+        if (value == null || !sameKind(value, markerDescriptor)) {
+            return null;
+        }
+        start[0] = previous[i + 1];
+        return new InitialValue(markerDescriptor, value);
+    }
+
+    /**
+     * An enum constant or a class literal, which JBR finds by the String marker value.
+     */
+    private static InitialValue referenceAssignment(CodeIterator it, int[] previous, String value, int[] start) {
+        if (previous[1] < 0 || it.byteAt(previous[1]) != Opcode.ALOAD_0) {
+            return null;
+        }
+        start[0] = previous[1];
+        return new InitialValue(STRING_DESCRIPTOR, value);
+    }
+
+    /**
+     * @return the descriptor of the primitive type boxed by the method if it is <code>Box.valueOf(primitive)</code>,
+     * otherwise null
+     */
+    private static String boxedPrimitive(ConstPool cp, int index) {
+        if (cp.getTag(index) != ConstPool.CONST_Methodref || !cp.getMethodrefName(index).equals("valueOf")) {
+            return null;
+        }
+        String boxDescriptor = "L" + Descriptor.toJvmName(cp.getMethodrefClassName(index)) + ";";
+        String primitive = BOXES.get(boxDescriptor);
+        if (primitive == null || !cp.getMethodrefType(index).equals("(" + primitive + ")" + boxDescriptor)) {
+            return null;
+        }
+        return primitive;
+    }
+
+    /**
+     * @return the value of the String marker for <code>getstatic</code> assigned to the field: the name of a primitive
+     * type for <code>Integer.TYPE</code> etc. into a Class field, the name of an enum constant into a field of the
+     * enum type, otherwise null
+     */
+    private static String staticConstant(CtClass ctClass, ConstPool cp, int index, String fieldDescriptor) {
+        String owner = cp.getFieldrefClassName(index);
+        String name = cp.getFieldrefName(index);
+        String type = cp.getFieldrefType(index);
+        if (fieldDescriptor.equals(CLASS_DESCRIPTOR)) {
+            return type.equals(CLASS_DESCRIPTOR) && name.equals("TYPE") ? PRIMITIVE_CLASSES.get(owner) : null;
+        }
+        if (!type.equals(fieldDescriptor) || !fieldDescriptor.equals("L" + Descriptor.toJvmName(owner) + ";")
+                || owner.equals(ctClass.getName())) {
+            // An enum assigning its own constant runs during its static initialization, when the constants
+            // after the current one are still null.
+            return null;
+        }
+        return isEnumConstant(ctClass, owner, name) ? name : null;
+    }
+
+    private static boolean isEnumConstant(CtClass ctClass, String owner, String name) {
+        CtClass enumClass = ctClass.getClassPool().getOrNull(owner);
+        if (enumClass == null || !enumClass.isEnum()) {
+            return false;
+        }
+        try {
+            int flags = enumClass.getDeclaredField(name).getFieldInfo2().getAccessFlags();
+            return (flags & AccessFlag.ENUM) != 0 && (flags & AccessFlag.STATIC) != 0;
+        } catch (NotFoundException e) {
+            return false;
+        }
+    }
+
+    /**
+     * @return true if JBR stores the box of the primitive type into a field of the type, see is_box_assignable_to
+     */
+    private static boolean isBoxAssignable(String primitive, String fieldDescriptor) {
+        if (primitive.equals(BOXES.get(fieldDescriptor))) {
+            return true;
+        }
+        switch (fieldDescriptor) {
+            case OBJECT_DESCRIPTOR:
+            case COMPARABLE_DESCRIPTOR:
+            case SERIALIZABLE_DESCRIPTOR:
+            case CONSTABLE_DESCRIPTOR:
+                return true;
+            case NUMBER_DESCRIPTOR:
+                return !primitive.equals("Z") && !primitive.equals("C");
+            case CONSTANT_DESC_DESCRIPTOR:
+                return "IJFD".contains(primitive);
+            default:
+                return false;
+        }
     }
 
     /**
@@ -389,13 +573,13 @@ public class InstanceInitPlugin {
     /**
      * Add the static fields with the initial values for JBR, unless the value is the default one.
      */
-    static void addMarkers(CtClass ctClass, Map<String, Object> values) throws CannotCompileException, NotFoundException {
-        for (Map.Entry<String, Object> entry : values.entrySet()) {
+    static void addMarkers(CtClass ctClass, Map<String, InitialValue> values) throws CannotCompileException, NotFoundException {
+        for (Map.Entry<String, InitialValue> entry : values.entrySet()) {
             String name = entry.getKey();
-            Object value = entry.getValue();
+            Object value = entry.getValue().constant;
             CtField field = ctClass.getDeclaredField(name);
-            String markerDescriptor = markerDescriptor(field);
-            if (!BOXES.containsKey(field.getSignature()) && isZero(value)) {
+            String markerDescriptor = entry.getValue().markerDescriptor;
+            if (isPrimitive(field.getSignature()) && isZero(value)) {
                 // the default value
                 continue;
             }
@@ -459,21 +643,11 @@ public class InstanceInitPlugin {
         return descriptor.length() == 1;
     }
 
-    private static String markerDescriptor(CtField field) {
-        return markerDescriptor(field.getSignature());
-    }
-
     /**
-     * @return the descriptor of the static field carrying the initial value of a field, null if not supported
+     * @return true if the field may get an initial value: a primitive or a class type, not an array
      */
-    private static String markerDescriptor(String fieldDescriptor) {
-        if (isPrimitive(fieldDescriptor) && "ZBCSIJFD".contains(fieldDescriptor)) {
-            return fieldDescriptor;
-        }
-        if (fieldDescriptor.equals(STRING_DESCRIPTOR)) {
-            return STRING_DESCRIPTOR;
-        }
-        return BOXES.get(fieldDescriptor);
+    private static boolean canBeInitialized(String fieldDescriptor) {
+        return isPrimitive(fieldDescriptor) ? "ZBCSIJFD".contains(fieldDescriptor) : fieldDescriptor.charAt(0) == 'L';
     }
 
     private static String descriptor(Class<?> type) {

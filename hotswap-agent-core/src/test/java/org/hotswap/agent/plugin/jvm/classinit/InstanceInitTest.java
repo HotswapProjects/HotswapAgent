@@ -92,6 +92,33 @@ public class InstanceInitTest {
     }
 
     @Test
+    public void referencesAreStored() throws Exception {
+        app = new App(null, "class A { static A I = new A(); }", "enum E { X, Y }");
+        app.load("A");
+        Object y = app.get("E", "Y");
+        // E is redefined together with A, N is a new class
+        app.hotswap("class A { static A I = new A(); Object o = \"abc\"; CharSequence cs = \"cs\"; Number n = 7L;"
+                + " Comparable<Double> cmp = 0.5; Object ch = 'q'; E e = E.Y; N n2 = N.B; Thread.State state = Thread.State.BLOCKED;"
+                + " Class<?> type = String.class; Class<?> self = A.class; Class<?> prim = int.class;"
+                + " Class<?> arr = String[].class; Object classObject = String.class; }",
+                "enum E { X, Y }", "enum N { A, B }");
+        assertSame("abc", field("o"));
+        assertSame("cs", field("cs"));
+        assertSame(Long.valueOf(7L), field("n"));
+        assertEquals(0.5, field("cmp"));
+        assertSame(Character.valueOf('q'), field("ch"));
+        assertSame(y, field("e"));
+        assertSame(app.get("N", "B"), field("n2"));
+        assertSame(Thread.State.BLOCKED, field("state"));
+        assertSame(String.class, field("type"));
+        assertSame(app.load("A"), field("self"));
+        assertSame(int.class, field("prim"));
+        assertSame(String[].class, field("arr"));
+        // not supported, JBR would store the class name
+        assertNull(field("classObject"));
+    }
+
+    @Test
     public void changedTypeIsInitialized() throws Exception {
         app = new App(null, "class A { static A I = new A(); int t = 1; }");
         app.load("A");
