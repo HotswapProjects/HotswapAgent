@@ -1,0 +1,322 @@
+/*
+ * Copyright 2013-2026 the HotswapAgent authors.
+ *
+ * This file is part of HotswapAgent.
+ *
+ * HotswapAgent is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation, either version 2 of the License, or (at your
+ * option) any later version.
+ *
+ * HotswapAgent is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General
+ * Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with HotswapAgent. If not, see http://www.gnu.org/licenses/.
+ */
+package org.hotswap.agent.plugin.spring.reload;
+
+import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.util.ReflectionHelper;
+import org.springframework.beans.factory.BeanFactoryUtils;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
+import org.springframework.context.Lifecycle;
+import org.springframework.context.LifecycleProcessor;
+import org.springframework.context.Phased;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.context.support.DefaultLifecycleProcessor;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
+
+/**
+ * Stops the running {@link Lifecycle} beans that a reload destroys, and starts the beans that it creates, as the
+ * LifecycleProcessor of the context does at close and refresh. Spring calls stop() and start() only then: a destroyed
+ * singleton is not stopped.
+ */
+class LifecycleReload {
+    private static final AgentLogger LOGGER = AgentLogger.getLogger(LifecycleReload.class);
+
+    // AbstractApplicationContext.LIFECYCLE_PROCESSOR_BEAN_NAME
+    private static final String LIFECYCLE_PROCESSOR_BEAN_NAME = "lifecycleProcessor";
+
+    private final ConfigurableListableBeanFactory beanFactory;
+    // the beans that a reload stopped or created and that do not run yet, a later reload starts them
+    private final Set<String> beansToStart = new HashSet<>();
+    // the names of the Lifecycle singletons that exist before the reload
+    private final Set<String> existingBeans = new HashSet<>();
+    // the instances that the reload has asked to stop
+    private final Set<Lifecycle> stoppedBeans = Collections.newSetFromMap(new IdentityHashMap<>());
+    // the processor the context uses, a reload may create the bean of the bean factory again
+    private LifecycleProcessor contextProcessor;
+    private StopProcessor stopProcessor;
+    private volatile Thread reloadThread;
+    // starts the beans at the end of the reload, see createStartThread()
+    private Thread startThread;
+    private CountDownLatch reloadFinished;
+
+    LifecycleReload(ConfigurableListableBeanFactory beanFactory) {
+        this.beanFactory = beanFactory;
+    }
+
+    void begin() {
+        existingBeans.clear();
+        for (String beanName : beanFactory.getSingletonNames()) {
+            if (getLifecycleBean(beanName) != null) {
+                existingBeans.add(beanName);
+            }
+        }
+        if (contextProcessor == null && beanFactory.containsSingleton(LIFECYCLE_PROCESSOR_BEAN_NAME)) {
+            Object processor = beanFactory.getSingleton(LIFECYCLE_PROCESSOR_BEAN_NAME);
+            if (processor instanceof LifecycleProcessor) {
+                contextProcessor = (LifecycleProcessor) processor;
+            }
+        }
+        reloadThread = Thread.currentThread();
+    }
+
+    /**
+     * Stops the running Lifecycle beans among the given beans and the beans that depend on them, which Spring
+     * destroys with them, in the order the context stops them at close.
+     */
+    void stop(Collection<String> beanNames) {
+        if (Thread.currentThread() != reloadThread) {
+            return;
+        }
+        Map<String, Lifecycle> runningBeans = new LinkedHashMap<>();
+        Deque<String> namesToCheck = new ArrayDeque<>();
+        for (String beanName : beanNames) {
+            namesToCheck.add(BeanFactoryUtils.transformedBeanName(beanName));
+        }
+        Set<String> checkedNames = new HashSet<>();
+        while (!namesToCheck.isEmpty()) {
+            String beanName = namesToCheck.poll();
+            if (!checkedNames.add(beanName)) {
+                continue;
+            }
+            Lifecycle bean = getLifecycleBean(beanName);
+            if (bean != null && isRunning(beanName, bean) && stoppedBeans.add(bean)) {
+                runningBeans.put(beanName, bean);
+            }
+            namesToCheck.addAll(Arrays.asList(beanFactory.getDependentBeans(beanName)));
+        }
+        if (runningBeans.isEmpty()) {
+            return;
+        }
+        // the new instances are started, even if these fail to stop
+        beansToStart.addAll(runningBeans.keySet());
+        LOGGER.debug("Stopping Lifecycle beans {} before they are destroyed", runningBeans.keySet());
+        createStartThread();
+        try {
+            if (stopProcessor == null) {
+                stopProcessor = new StopProcessor(beanFactory, contextProcessor);
+            }
+            stopProcessor.stop(runningBeans);
+        } catch (Throwable e) {
+            LOGGER.warning("Failed to stop Lifecycle beans {}", e, runningBeans.keySet());
+        }
+    }
+
+    /**
+     * Starts the beans that a reload stopped, and the new SmartLifecycle beans with auto startup when the context
+     * runs: from the lowest phase, each after the beans it depends on. A bean that fails to start is started by the
+     * next reload. A recreated bean that did not run, e.g. one stopped on purpose, is not started.
+     */
+    void end() {
+        reloadThread = null;
+        stoppedBeans.clear();
+        try {
+            if (contextProcessor != null && contextProcessor.isRunning()) {
+                for (String beanName : beanFactory.getSingletonNames()) {
+                    Lifecycle bean = getLifecycleBean(beanName);
+                    if (bean != null && !existingBeans.contains(beanName) && isAutoStartup(beanName, bean)) {
+                        beansToStart.add(beanName);
+                    }
+                }
+            }
+            if (!beansToStart.isEmpty()) {
+                createStartThread();
+            }
+        } catch (Throwable e) {
+            LOGGER.error("Failed to find the Lifecycle beans to start", e);
+        } finally {
+            if (startThread != null) {
+                reloadFinished.countDown();
+                try {
+                    startThread.join();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                startThread = null;
+            }
+        }
+    }
+
+    /**
+     * The reload runs in a daemon thread of the agent. The beans are started in a thread that is not a daemon, as
+     * at the refresh of the context: the threads they create in start() are then not daemons either. The thread
+     * exists from the first stop() of the reload, so that the JVM does not exit when the last thread of a stopped
+     * bean has ended.
+     */
+    private void createStartThread() {
+        if (startThread != null) {
+            return;
+        }
+        CountDownLatch finished = new CountDownLatch(1);
+        Thread thread = new Thread(() -> {
+            try {
+                finished.await();
+                start();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "HotswapAgent-LifecycleReload");
+        thread.setDaemon(false);
+        try {
+            thread.start();
+            reloadFinished = finished;
+            startThread = thread;
+        } catch (Throwable e) {
+            LOGGER.error("Failed to create the thread that starts Lifecycle beans", e);
+        }
+    }
+
+    private void start() {
+        Map<String, Lifecycle> beans = new LinkedHashMap<>();
+        for (String beanName : beanFactory.getSingletonNames()) {
+            Lifecycle bean = beansToStart.contains(beanName) ? getLifecycleBean(beanName) : null;
+            if (bean != null) {
+                beans.put(beanName, bean);
+            }
+        }
+        Map<Integer, List<String>> phases = new TreeMap<>();
+        for (Map.Entry<String, Lifecycle> entry : beans.entrySet()) {
+            phases.computeIfAbsent(getPhase(entry.getValue()), phase -> new ArrayList<>()).add(entry.getKey());
+        }
+        for (List<String> beanNames : phases.values()) {
+            for (String beanName : beanNames) {
+                doStart(beans, beanName);
+            }
+        }
+    }
+
+    private void doStart(Map<String, Lifecycle> beans, String beanName) {
+        Lifecycle bean = beans.remove(beanName);
+        if (bean == null) {
+            return;
+        }
+        for (String dependency : beanFactory.getDependenciesForBean(beanName)) {
+            doStart(beans, dependency);
+        }
+        try {
+            if (!bean.isRunning()) {
+                LOGGER.debug("Starting Lifecycle bean '{}'", beanName);
+                bean.start();
+            }
+            beansToStart.remove(beanName);
+        } catch (Throwable e) {
+            LOGGER.error("Failed to start Lifecycle bean '{}'", e, beanName);
+        }
+    }
+
+    private Lifecycle getLifecycleBean(String beanName) {
+        // only a created singleton, getSingleton would create the early reference of a bean in creation
+        if (!beanFactory.containsSingleton(beanName)) {
+            return null;
+        }
+        Object bean = beanFactory.getSingleton(beanName);
+        if (bean instanceof Lifecycle && !(bean instanceof LifecycleProcessor)) {
+            return (Lifecycle) bean;
+        }
+        return null;
+    }
+
+    private static int getPhase(Lifecycle bean) {
+        try {
+            return bean instanceof Phased ? ((Phased) bean).getPhase() : 0;
+        } catch (Throwable e) {
+            LOGGER.warning("Failed to get the phase of Lifecycle bean {}", e, bean.getClass().getName());
+            return 0;
+        }
+    }
+
+    private static boolean isRunning(String beanName, Lifecycle bean) {
+        try {
+            return bean.isRunning();
+        } catch (Throwable e) {
+            LOGGER.warning("Failed to check if Lifecycle bean '{}' is running", e, beanName);
+            return false;
+        }
+    }
+
+    private static boolean isAutoStartup(String beanName, Lifecycle bean) {
+        try {
+            return bean instanceof SmartLifecycle && ((SmartLifecycle) bean).isAutoStartup();
+        } catch (Throwable e) {
+            LOGGER.warning("Failed to check if Lifecycle bean '{}' starts automatically", e, beanName);
+            return false;
+        }
+    }
+
+    /**
+     * Stops the given beans as DefaultLifecycleProcessor stops all Lifecycle beans at the close of the context:
+     * from the highest phase, each after the beans that depend on it, the SmartLifecycle beans of a phase at the
+     * same time, waiting for them up to the shutdown timeout of the context.
+     */
+    private static class StopProcessor extends DefaultLifecycleProcessor {
+        private Map<String, Lifecycle> beans = Collections.emptyMap();
+
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        StopProcessor(ConfigurableListableBeanFactory beanFactory, LifecycleProcessor contextProcessor) {
+            setBeanFactory(beanFactory);
+            if (contextProcessor instanceof DefaultLifecycleProcessor) {
+                Object timeout = ReflectionHelper.getNoException(contextProcessor, DefaultLifecycleProcessor.class,
+                        "timeoutPerShutdownPhase");
+                if (timeout instanceof Long) {
+                    setTimeoutPerShutdownPhase((Long) timeout);
+                }
+                // Spring 6.2+
+                Object phaseTimeouts = ReflectionHelper.getNoException(contextProcessor,
+                        DefaultLifecycleProcessor.class, "timeoutsForShutdownPhases");
+                Object ownPhaseTimeouts = ReflectionHelper.getNoException(this, DefaultLifecycleProcessor.class,
+                        "timeoutsForShutdownPhases");
+                if (phaseTimeouts instanceof Map && ownPhaseTimeouts instanceof Map) {
+                    ((Map) ownPhaseTimeouts).putAll((Map) phaseTimeouts);
+                }
+            }
+        }
+
+        void stop(Map<String, Lifecycle> beans) {
+            this.beans = beans;
+            try {
+                stop();
+            } finally {
+                this.beans = Collections.emptyMap();
+            }
+        }
+
+        @Override
+        protected Map<String, Lifecycle> getLifecycleBeans() {
+            return new LinkedHashMap<>(beans);
+        }
+
+        @Override
+        protected int getPhase(Lifecycle bean) {
+            return LifecycleReload.getPhase(bean);
+        }
+    }
+}
