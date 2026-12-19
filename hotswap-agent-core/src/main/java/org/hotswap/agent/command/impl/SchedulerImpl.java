@@ -23,6 +23,7 @@ import org.hotswap.agent.command.Command;
 import org.hotswap.agent.command.MergeableCommand;
 import org.hotswap.agent.command.Scheduler;
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.reload.ReloadTracker;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -50,6 +51,15 @@ public class SchedulerImpl implements Scheduler {
     // a redefinition, the end of which the JVM does not report, is supposed to be finished after this time
     private static final int REDEFINITION_TIMEOUT = 10000;
 
+    // a reload is finished when no redefinition step ran for this time, the steps of one redefinition follow each other
+    private static final int RELOAD_QUIET_TIME = 200;
+
+    // null if the reloads are not tracked
+    private final ReloadTracker reloadTracker;
+
+    // commands scheduled during the reload in progress, guarded by scheduledCommands
+    private final Set<Command> reloadCommands = new HashSet<>();
+
     private boolean threadStartFailed;
 
     private final AtomicInteger redefinitionSteps = new AtomicInteger();
@@ -61,7 +71,12 @@ public class SchedulerImpl implements Scheduler {
     volatile boolean stopped;
 
     public SchedulerImpl(boolean isOnClsRedefinedSupported) {
+        this(isOnClsRedefinedSupported, null);
+    }
+
+    public SchedulerImpl(boolean isOnClsRedefinedSupported, ReloadTracker reloadTracker) {
         this.isOnClsRedefinedSupported = isOnClsRedefinedSupported;
+        this.reloadTracker = reloadTracker;
     }
 
     @Override
@@ -104,6 +119,10 @@ public class SchedulerImpl implements Scheduler {
 
             // map may already contain equals command, put will replace it and reset timer
             scheduledCommands.put(targetCommand, new ScheduleCommandConfig(timeout, behaviour, isOnClassRedefined));
+            if (reloadTracker != null && reloadTracker.isReloading()) {
+                reloadCommands.add(targetCommand);
+                reloadTracker.commandScheduled();
+            }
             LOGGER.trace("{} scheduled for execution in {}ms", targetCommand, timeout);
         }
     }
@@ -151,9 +170,44 @@ public class SchedulerImpl implements Scheduler {
         return true;
     }
 
+    /**
+     * Finish the reload in progress if no redefinition runs and no command scheduled during it is pending.
+     */
+    private void updateReload() {
+        if (reloadTracker == null) {
+            return;
+        }
+        // before the checks, the reload does not finish if a redefinition starts or a command is scheduled after them
+        int changeCount = reloadTracker.getChangeCount();
+        final long currentTime = System.currentTimeMillis();
+        boolean idle;
+        synchronized (scheduledCommands) {
+            if (!reloadTracker.isReloading()) {
+                reloadCommands.clear();
+                return;
+            }
+            reloadCommands.removeIf(command -> !scheduledCommands.containsKey(command) && !runningCommands.contains(command));
+            idle = reloadCommands.isEmpty() && !isRedefining(currentTime, RELOAD_QUIET_TIME);
+        }
+        boolean finished = reloadTracker.update(changeCount, idle, () -> {
+            synchronized (scheduledCommands) {
+                return isRedefining(currentTime, RELOAD_QUIET_TIME) ? "the redefinition" : "commands " + reloadCommands;
+            }
+        });
+        if (finished) {
+            synchronized (scheduledCommands) {
+                reloadCommands.clear();
+            }
+        }
+    }
+
     private boolean isRedefining(ScheduleCommandConfig config, long currentTime) {
-        return config.isOnClassRedefined && (redefinitionSteps.get() > 0 || currentTime < redefinitionEndExpected
-                || currentTime <= redefinitionStepFinished + config.timeout);
+        return config.isOnClassRedefined && isRedefining(currentTime, config.timeout);
+    }
+
+    private boolean isRedefining(long currentTime, int quietTime) {
+        return redefinitionSteps.get() > 0 || currentTime < redefinitionEndExpected
+                || currentTime <= redefinitionStepFinished + quietTime;
     }
 
     /**
@@ -204,6 +258,7 @@ public class SchedulerImpl implements Scheduler {
                 try {
                     if (stopped || !processCommands())
                         break;
+                    updateReload();
                     cycleFailed = false;
                 } catch (Throwable t) {
                     LOGGER.log(cycleFailed ? AgentLogger.Level.DEBUG : AgentLogger.Level.ERROR,

@@ -215,6 +215,7 @@ public class HotswapTransformer implements ClassFileTransformer {
         }
         scheduler.onRedefinitionStepStarted();
         try {
+            PluginManager.getInstance().getReloadTracker().redefining(classLoader, redefiningClass);
             return doTransform(classLoader, className, redefiningClass, protectionDomain, bytes);
         } finally {
             scheduler.onRedefinitionStepFinished();

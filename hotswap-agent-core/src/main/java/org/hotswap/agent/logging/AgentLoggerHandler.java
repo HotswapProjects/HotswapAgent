@@ -66,14 +66,7 @@ public class AgentLoggerHandler {
 
     public void print(Class clazz, AgentLogger.Level level, String message, Throwable throwable, Object... args) {
 
-        // replace {} in string with actual parameters
-        String messageWithArgs = message;
-        for (Object arg : args) {
-            int index = messageWithArgs.indexOf("{}");
-            if (index >= 0) {
-                messageWithArgs = messageWithArgs.substring(0, index) + String.valueOf(arg) + messageWithArgs.substring(index + 2);
-            }
-        }
+        String messageWithArgs = formatMessage(message, args);
 
         StringBuffer stringBuffer = new StringBuffer();
         stringBuffer.append(level);
@@ -88,6 +81,20 @@ public class AgentLoggerHandler {
         }
 
         printMessage(stringBuffer.toString());
+    }
+
+    /**
+     * Replace {} in the message with the arguments.
+     */
+    public static String formatMessage(String message, Object... args) {
+        String messageWithArgs = message;
+        for (Object arg : args) {
+            int index = messageWithArgs.indexOf("{}");
+            if (index >= 0) {
+                messageWithArgs = messageWithArgs.substring(0, index) + String.valueOf(arg) + messageWithArgs.substring(index + 2);
+            }
+        }
+        return messageWithArgs;
     }
 
     private String formatErrorTrace(Throwable throwable) {

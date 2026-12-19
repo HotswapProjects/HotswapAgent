@@ -121,8 +121,9 @@ class App implements AutoCloseable {
 
     /**
      * @param redefinition is rejected by the JVM, before or after it calls the transformers
+     * @return true if the JVM called the transformers
      */
-    void rejected(String className, Redefinition redefinition) throws Exception {
+    boolean rejected(String className, Redefinition redefinition) throws Exception {
         final AtomicBoolean transformed = new AtomicBoolean();
         ClassFileTransformer transformer = new ClassFileTransformer() {
             @Override
@@ -156,7 +157,7 @@ class App implements AutoCloseable {
                     }
                 }
             }
-            return;
+            return transformed.get();
         } finally {
             PluginManager.getInstance().getInstrumentation().removeTransformer(transformer);
         }
