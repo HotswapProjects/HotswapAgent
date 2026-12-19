@@ -52,8 +52,9 @@ public class ReloadTracker implements AgentLogger.Listener {
     static final int MAX_MESSAGES = 200;
 
     // the end of a redefinition by someone else is not reported, a class whose redefinition count did not move after
-    // this time is taken as rejected
-    static final long EXTERNAL_REDEFINITION_TIMEOUT = 1000;
+    // this time is taken as rejected. The JVM still links the new classes after the last transform, the reload of many
+    // classes takes a while. A redefined class finishes the wait as soon as its count moves.
+    static final long EXTERNAL_REDEFINITION_TIMEOUT = 5000;
 
     // a reload still waiting for commands after this time is finished anyway
     static final long MAX_DURATION = 60000;
