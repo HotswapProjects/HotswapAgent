@@ -67,6 +67,19 @@ public class AgentLogger {
     }
 
     /**
+     * Receives every message, whatever level is enabled.
+     */
+    public interface Listener {
+        void logged(Class<?> clazz, Level level, String message, Throwable throwable, Object... args);
+    }
+
+    private static volatile Listener listener;
+
+    public static void setListener(Listener listener) {
+        AgentLogger.listener = listener;
+    }
+
+    /**
      * Standard logging levels.
      */
     public enum Level {
@@ -113,6 +126,9 @@ public class AgentLogger {
     public void log(Level level, String message, Throwable throwable, Object... args) {
         if (isLevelEnabled(level))
             handler.print(clazz, level, message, throwable, args);
+        Listener currentListener = listener;
+        if (currentListener != null)
+            currentListener.logged(clazz, level, message, throwable, args);
     }
 
     public void log(Level level, String message, Object... args) {

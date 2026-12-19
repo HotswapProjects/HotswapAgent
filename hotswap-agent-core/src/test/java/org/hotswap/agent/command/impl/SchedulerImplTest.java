@@ -21,18 +21,21 @@ package org.hotswap.agent.command.impl;
 import org.hotswap.agent.command.CommandExecutionListener;
 import org.hotswap.agent.command.ReflectionCommand;
 import org.hotswap.agent.command.Scheduler;
+import org.hotswap.agent.reload.ReloadTracker;
 import org.hotswap.agent.util.test.WaitHelper;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static junit.framework.TestCase.assertTrue;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 
 /**
  * @author Jiri Bubnik
@@ -106,6 +109,36 @@ public class SchedulerImplTest {
 
         scheduler.onClassesRedefined();
         assertTrue("Command not executed after the redefinition", WaitHelper.waitForResult(resultHolder));
+    }
+
+    @Test
+    public void reloadFinishesAfterTheCommandsScheduledDuringIt() throws Exception {
+        ReloadTracker tracker = new ReloadTracker();
+        scheduler.stop();
+        scheduler = new SchedulerImpl(false, tracker);
+        scheduler.run();
+        final CountDownLatch started = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+
+        scheduler.onRedefinitionStepStarted();
+        tracker.agentRedefinitionStarted();
+        scheduler.scheduleCommandOnClassesRedefinedOrTimeout(() -> {
+            started.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, 0);
+        Thread.sleep(500);
+        assertNull("Reload finished during the redefinition", tracker.waitForReload(0, 0));
+
+        scheduler.onRedefinitionStepFinished();
+        assertTrue("Command not executed", started.await(5, TimeUnit.SECONDS));
+        assertNull("Reload finished before the command", tracker.waitForReload(0, 500));
+
+        release.countDown();
+        assertNotNull("Reload not finished after the command", tracker.waitForReload(0, 5000));
     }
 
     @Test

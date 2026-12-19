@@ -132,7 +132,8 @@ public class ClassInitPlugin {
         CtConstructor clinit = ctClass.getClassInitializer();
 
         if (clinit == null) {
-            String report = report(className, difference, Collections.<String>emptySet(), Collections.<String>emptySet());
+            Report report = report(className, staticFields(classLoader), difference, Collections.<String>emptySet(),
+                    Collections.<String>emptySet());
             if (changed) {
                 schedule(new InitCommand(classLoader, originalClass, StaticFields.NEW, false, change, report));
             }
@@ -215,7 +216,7 @@ public class ClassInitPlugin {
             }
         );
 
-        String report = changed ? report(className, difference, reinitialized,
+        Report report = changed ? report(className, mode, difference, reinitialized,
                 code != null && !all ? staleFields(code, reinitialized, originalClass) : Collections.<String>emptySet()) : null;
 
         if (reinitializeStatics[0] || changed) {
@@ -242,9 +243,9 @@ public class ClassInitPlugin {
         private final boolean initialize;
         // null if the class is not recorded
         private final Change change;
-        private final String report;
+        private final Report report;
 
-        InitCommand(ClassLoader classLoader, Class<?> originalClass, StaticFields mode, boolean initialize, Change change, String report) {
+        InitCommand(ClassLoader classLoader, Class<?> originalClass, StaticFields mode, boolean initialize, Change change, Report report) {
             this.classLoader = classLoader;
             this.className = originalClass.getName();
             this.redefinitions = RedefinitionCounter.get(originalClass);
@@ -290,7 +291,10 @@ public class ClassInitPlugin {
                 } else {
                     registry.applied(classLoader, className, change);
                     if (report != null) {
-                        LOGGER.reload(report);
+                        LOGGER.reload(report.toString());
+                        PluginManager.getInstance().getReloadTracker().staticFields(classLoader, className,
+                                report.mode.name().toLowerCase(Locale.ENGLISH), report.reinitialized, report.notReinitialized,
+                                report.stale);
                     }
                 }
             } catch (Exception e) {
@@ -512,12 +516,13 @@ public class ClassInitPlugin {
     }
 
     /**
-     * @return one line to log or null
+     * @return what to log and to put in the reload report, or null
      */
-    private static String report(String className, Difference difference, Set<String> reinitialized, Set<String> stale) {
+    private static Report report(String className, StaticFields mode, Difference difference, Set<String> reinitialized,
+                                 Set<String> stale) {
         if (difference == null) {
-            return reinitialized.isEmpty() ? null
-                    : "Static initializer of class " + className + " redefined, fields reinitialized: " + reinitialized + ".";
+            return reinitialized.isEmpty() ? null : new Report(className, mode, false, reinitialized,
+                    Collections.<String>emptySet(), Collections.<String>emptySet());
         }
         if (difference.isEmpty() && reinitialized.isEmpty()) {
             return null;
@@ -525,21 +530,54 @@ public class ClassInitPlugin {
         Set<String> kept = new TreeSet<>(difference.getRestart());
         kept.addAll(difference.getChanged());
         kept.removeAll(reinitialized);
+        return new Report(className, mode, true, reinitialized, kept, stale);
+    }
 
-        StringBuilder report = new StringBuilder("Static initializer of class ").append(className).append(" changed");
-        if (!reinitialized.isEmpty()) {
-            report.append(", fields reinitialized: ").append(reinitialized);
+    /**
+     * What happened to the static fields of a class whose static initializer changed.
+     */
+    private static class Report {
+        private final String className;
+        private final StaticFields mode;
+        // false if the difference is not known
+        private final boolean compared;
+        private final Set<String> reinitialized;
+        private final Set<String> notReinitialized;
+        private final Set<String> stale;
+
+        Report(String className, StaticFields mode, boolean compared, Set<String> reinitialized, Set<String> notReinitialized,
+               Set<String> stale) {
+            this.className = className;
+            this.mode = mode;
+            this.compared = compared;
+            this.reinitialized = reinitialized;
+            this.notReinitialized = notReinitialized;
+            this.stale = stale;
         }
-        if (!kept.isEmpty()) {
-            report.append(", fields not reinitialized: ").append(kept);
+
+        /**
+         * @return one line to log
+         */
+        @Override
+        public String toString() {
+            if (!compared) {
+                return "Static initializer of class " + className + " redefined, fields reinitialized: " + reinitialized + ".";
+            }
+            StringBuilder report = new StringBuilder("Static initializer of class ").append(className).append(" changed");
+            if (!reinitialized.isEmpty()) {
+                report.append(", fields reinitialized: ").append(reinitialized);
+            }
+            if (!notReinitialized.isEmpty()) {
+                report.append(", fields not reinitialized: ").append(notReinitialized);
+            }
+            if (!stale.isEmpty()) {
+                report.append(", fields initialized from the previous values: ").append(stale);
+            }
+            if (reinitialized.isEmpty() && notReinitialized.isEmpty()) {
+                report.append(" outside of the initializers of fields");
+            }
+            return report.append('.').toString();
         }
-        if (!stale.isEmpty()) {
-            report.append(", fields initialized from the previous values: ").append(stale);
-        }
-        if (reinitialized.isEmpty() && kept.isEmpty()) {
-            report.append(" outside of the initializers of fields");
-        }
-        return report.append('.').toString();
     }
 
     private static boolean checkOldEnumValues(CtClass ctClass, Class<?> originalClass) {
