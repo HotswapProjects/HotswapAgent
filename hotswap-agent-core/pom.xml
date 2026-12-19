@@ -172,7 +172,7 @@
         <dependency>
             <groupId>org.jetbrains.runtime</groupId>
             <artifactId>jbr-api</artifactId>
-            <version>1.10.0</version>
+            <version>SNAPSHOT</version>
             <optional>true</optional>
         </dependency>
         <dependency>

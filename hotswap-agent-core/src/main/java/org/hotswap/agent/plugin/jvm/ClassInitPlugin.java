@@ -103,6 +103,13 @@ public class ClassInitPlugin {
         reloadFlag = scheduledCommands > 0;
     }
 
+    /**
+     * @return true if a static initializer is scheduled and not finished
+     */
+    static synchronized boolean hasScheduledCommands() {
+        return scheduledCommands > 0;
+    }
+
     private static void doPatch(final CtClass ctClass, final ClassLoader classLoader, final Class<?> originalClass) throws CannotCompileException {
 
         if (isSyntheticClass(originalClass)) {
@@ -595,7 +602,7 @@ public class ClassInitPlugin {
     }
 
 
-    private static boolean isSyntheticClass(Class<?> classBeingRedefined) {
+    static boolean isSyntheticClass(Class<?> classBeingRedefined) {
         return classBeingRedefined.getSimpleName().contains("$$_javassist")
                 || classBeingRedefined.getSimpleName().contains("$$_jvst")
                 || Proxy.isProxyClass(classBeingRedefined)

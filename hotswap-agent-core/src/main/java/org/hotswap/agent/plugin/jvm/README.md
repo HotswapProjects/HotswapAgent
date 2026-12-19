@@ -105,3 +105,69 @@ after timeout (150ms).
 Versions of `<clinit>` are compared by digests of its statements, see `StaticInitializer`. The digests are updated only after
 a successful redefinition, see `RedefinitionCounter`. JBR allows `$$ha$clinit` to write `static final` fields, compiled methods
 use the new values.
+
+InstanceInit
+====================
+Initialize new instance fields of existing instances. When a field is added to a class, or its type changes between a
+primitive type and another type, DCEVM leaves it `0`, `false` or `null` in the instances which exist already, their
+constructors do not run again.
+InstanceInit runs the initializer of the field on the existing instances:
+
+    int count = 10;
+    String name = "abc";                     // the same interned instance as in a new object
+    Integer boxed = 1000;                    // Integer.valueOf(1000), like in a new object
+    Color color = Color.RED;                 // an enum constant
+    Class<?> type = Foo.class;
+    List<String> list = new ArrayList<>();   // a new list for each instance
+    int id = ++counter;                      // side effects run once for each instance
+    int twice = count * 2;                   // other fields, in the order of the code
+    Listener listener = register(this);
+
+The initializer is a statement `this.field = expression;` in the constructor, which:
+
+* is the first assignment of the field and runs on every path to the end of the constructor: `if (b) { x = 10; }` and
+  an assignment in a loop or in a `try` block are not used,
+* is after the call of the super constructor and the same in all constructors which do not call `this(...)`, which is
+  true of a field initializer and of an instance initializer block,
+* uses no local variable or constructor parameter, only `this`, writes no other instance field, assigns the field of
+  `this`, not of another object (`this.peer.field = ...`), has no `try` and no jump leaves it or enters it.
+
+When the constructor assigns the field again later, the first assignment counts. The initializers of a superclass run
+before those of its subclass.
+
+Known issues
+---------------
+* Requires JBR which reports the instances to initialize (extension `HOTSWAP_INSTANCE_INIT`). On another JVM the fields
+  stay empty, nothing else changes.
+* The fields are initialized after the redefinition, once the static initializers of ClassInit have run. Until then
+  other threads see them empty.
+* A field whose type changes from a reference type to another reference type (`String` to `Integer`) keeps the old
+  reference if it is an instance of the new type, otherwise it is `null`. The initializer is not used.
+* Not initialized are a value of a constructor parameter or a local variable, a value differing between constructors and
+  an assignment in a branch, a loop or a `try` block.
+* The rest of the code of the constructors is not run, so state computed from the field in the constructor (another
+  field, a registration, ...) is not updated.
+* When a class is redefined twice before the fields are initialized, the instances get the fields new in the last
+  redefinition only, each instance once.
+
+#### Implementation notes:
+The new fields of a primitive, class or array type with such an initializer get the method `$$ha$init`. It is a private
+synthetic method with the code of these statements copied from the first constructor calling the super constructor, at
+their positions, the rest of the code is replaced with `nop`s:
+
+    private synthetic void $$ha$init() {
+        list = new ArrayList<>();
+        id = ++counter;
+    }
+
+JBR allows `$$ha$init` to write a `final` instance field, as it allows `$$ha$clinit` to write a `static final` field.
+An initializer assigning the default value (`null`, `0`, `false`) is left out, the field has it anyway. A class without
+such fields gets no method, nor does a class declaring a method `$$ha$init()` itself.
+
+JBR with the extension `HOTSWAP_INSTANCE_INIT` records the instances it updates to the new layout of a redefined class
+declaring `$$ha$init`, instances of subclasses included. The JBR listener of the agent takes them by
+`Hotswap.takeInstancesToInitialize()` when the redefinition finishes and schedules `InstanceInitCommand`, which waits for
+the static initializers of `ClassInitPlugin` and then calls `$$ha$init` on each instance, the method of a superclass
+first. The instances of several redefinitions taken before the command runs are merged, so that each instance is
+initialized once by the current `$$ha$init`. An exception thrown by the method is logged and the other instances are
+initialized.
