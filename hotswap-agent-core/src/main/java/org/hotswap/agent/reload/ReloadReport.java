@@ -32,7 +32,10 @@ public class ReloadReport {
         IN_PROGRESS,
         FINISHED,
         // a class was rejected or an error was logged
-        FINISHED_WITH_ERRORS
+        FINISHED_WITH_ERRORS,
+        // a redefinition or a command was still running after the time limit, the report is not complete. The messages
+        // and the classes tell about the errors until then.
+        TIMED_OUT
     }
 
     private final long id;

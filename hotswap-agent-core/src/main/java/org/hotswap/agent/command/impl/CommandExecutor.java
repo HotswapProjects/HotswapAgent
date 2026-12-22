@@ -41,6 +41,10 @@ public class CommandExecutor extends Thread {
         try {
             LOGGER.trace("Executing command {}", command);
             command.executeCommand();
+        } catch (Throwable t) {
+            // before finished(), so that the error is in the report of the reload which waits for the command
+            LOGGER.error("Command {} failed.", t, command);
+            throw t;
         } finally {
             finished();
         }

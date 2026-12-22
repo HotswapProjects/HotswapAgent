@@ -44,7 +44,8 @@ public class SchedulerImpl implements Scheduler {
     //        must be executed in order. There is an issue related to this problem
     //        https://github.com/HotswapProjects/HotswapAgent/issues/39  which requires concurrent using
     final Map<Command, ScheduleCommandConfig> scheduledCommands = new ConcurrentHashMap<>();
-    final Set<Command> runningCommands = Collections.synchronizedSet(new HashSet<>());
+    // the number of running executions of each command, more than one with RUN_DUPLICATE
+    final Map<Command, Integer> runningCommands = new ConcurrentHashMap<>();
 
     final boolean isOnClsRedefinedSupported;
 
@@ -147,7 +148,7 @@ public class SchedulerImpl implements Scheduler {
                 if (config.classesRedefined
                         || config.getTime() < currentTime && !isRedefining(config, currentTime)) {
                     // command is currently running
-                    if (runningCommands.contains(command)) {
+                    if (runningCommands.containsKey(command)) {
                         if (config.getBehaviour().equals(DuplicateSheduleBehaviour.SKIP)) {
                             LOGGER.debug("Skipping duplicate running command {}", command);
                             it.remove();
@@ -186,7 +187,7 @@ public class SchedulerImpl implements Scheduler {
                 reloadCommands.clear();
                 return;
             }
-            reloadCommands.removeIf(command -> !scheduledCommands.containsKey(command) && !runningCommands.contains(command));
+            reloadCommands.removeIf(command -> !scheduledCommands.containsKey(command) && !runningCommands.containsKey(command));
             idle = reloadCommands.isEmpty() && !isRedefining(currentTime, RELOAD_QUIET_TIME);
         }
         boolean finished = reloadTracker.update(changeCount, idle, () -> {
@@ -219,17 +220,18 @@ public class SchedulerImpl implements Scheduler {
     private boolean executeCommand(Command command) {
         boolean added = false;
         try {
-            added = runningCommands.add(command);
+            runningCommands.merge(command, 1, Integer::sum);
+            added = true;
             start(new CommandExecutor(command) {
                 @Override
                 public void finished() {
-                    runningCommands.remove(command);
+                    executionFinished(command);
                 }
             });
         } catch (Throwable t) {
             // e.g. OutOfMemoryError: unable to create native thread, it must not stop the scheduler
             if (added) {
-                runningCommands.remove(command);
+                executionFinished(command);
             }
             LOGGER.log(threadStartFailed ? AgentLogger.Level.DEBUG : AgentLogger.Level.ERROR,
                     "Unable to start the thread of {}, the command stays scheduled", t, command);
@@ -242,6 +244,10 @@ public class SchedulerImpl implements Scheduler {
         else
             LOGGER.debug("Executing {}", command);
         return true;
+    }
+
+    private void executionFinished(Command command) {
+        runningCommands.computeIfPresent(command, (key, executions) -> executions > 1 ? executions - 1 : null);
     }
 
     void start(CommandExecutor executor) {

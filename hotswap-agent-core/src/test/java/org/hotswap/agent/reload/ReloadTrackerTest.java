@@ -132,14 +132,16 @@ public class ReloadTrackerTest {
     }
 
     @Test
-    public void reloadTakingTooLongIsFinished() throws Exception {
+    public void reloadTakingTooLongIsTimedOut() throws Exception {
         tracker = new ReloadTracker(0);
         tracker.agentRedefinitionStarted();
+        tracker.logged(getClass(), Level.ERROR, "error", null);
         Thread.sleep(10);
         assertTrue(tracker.update(tracker.getChangeCount(), false, () -> "commands [Refresh]"));
         ReloadReport report = tracker.getLast();
-        assertEquals(State.FINISHED, report.getState());
-        Message message = report.getMessages().get(0);
+        assertEquals(State.TIMED_OUT, report.getState());
+        assertEquals("error", report.getMessages().get(0).getText());
+        Message message = report.getMessages().get(1);
         assertEquals("WARNING", message.getLevel());
         assertEquals("Reload not finished after 0 ms, waiting for commands [Refresh]", message.getText());
     }
@@ -169,6 +171,41 @@ public class ReloadTrackerTest {
         assertTrue(tracker.update(tracker.getChangeCount(), true, () -> "nothing"));
         assertEquals(ReloadTracker.MAX_MESSAGES, tracker.getLast().getMessages().size());
         assertEquals(3, tracker.getLast().getDroppedMessages());
+    }
+
+    @Test
+    public void errorIsKeptWhenThereAreTooManyMessages() {
+        tracker.agentRedefinitionStarted();
+        tracker.logged(getClass(), Level.WARNING, "warning", null);
+        for (int i = 1; i < ReloadTracker.MAX_MESSAGES; i++) {
+            tracker.logged(getClass(), Level.RELOAD, "reload {}", null, i);
+        }
+        tracker.logged(getClass(), Level.ERROR, "error", null);
+        assertTrue(tracker.update(tracker.getChangeCount(), true, () -> "nothing"));
+
+        ReloadReport report = tracker.getLast();
+        assertEquals(State.FINISHED_WITH_ERRORS, report.getState());
+        List<Message> messages = report.getMessages();
+        assertEquals(ReloadTracker.MAX_MESSAGES, messages.size());
+        assertEquals(1, report.getDroppedMessages());
+        // the oldest message of the lowest level is dropped
+        assertEquals("warning", messages.get(0).getText());
+        assertEquals("reload 2", messages.get(1).getText());
+        assertEquals("error", messages.get(messages.size() - 1).getText());
+    }
+
+    @Test
+    public void tooManyErrors() {
+        tracker.agentRedefinitionStarted();
+        tracker.logged(getClass(), Level.WARNING, "warning", null);
+        for (int i = 0; i < ReloadTracker.MAX_MESSAGES + 3; i++) {
+            tracker.logged(getClass(), Level.ERROR, "error {}", null, i);
+        }
+        assertTrue(tracker.update(tracker.getChangeCount(), true, () -> "nothing"));
+        List<Message> messages = tracker.getLast().getMessages();
+        assertEquals(ReloadTracker.MAX_MESSAGES, messages.size());
+        assertEquals(4, tracker.getLast().getDroppedMessages());
+        assertEquals("error 0", messages.get(0).getText());
     }
 
     @Test
