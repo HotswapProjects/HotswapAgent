@@ -172,6 +172,35 @@ Hotswap agent accepts the following options:
 ### Disable some plugins by vm option.
 * Add vm option -Dhotswapagent.disablePlugin=Spring,SpringBoot to disable plugins, works same as agent option disablePlugin in previous section.
 
+### Inspect reloads with JMX
+
+Connect JConsole to the running JVM and open `org.hotswap.agent:type=HotswapAgent`.
+The agent checks for an existing platform MBean server every three seconds until it registers.
+It does not start a JMX server or open a port. Set `-Dhotswapagent.jmx=false` to disable registration.
+The system property `hotswapagent.version` is available even when JMX is disabled.
+
+* `Version`, `Plugins` and `Configuration` show the agent version, initialized plugins and effective agent properties per class loader.
+* `ReloadInProgress` and `LastReload` show whether a reload is running and the last finished report.
+* `getReloads(long sinceId)` returns retained reports newer than the given ID, oldest first.
+* `LastStartedReloadId` includes the reload in progress and starts at `0` before the first reload.
+* `waitForReload(long sinceId, long timeoutMillis)` returns the oldest retained report with an ID greater
+  than `sinceId`, or `null` if the wait expires. A report with state `TIMED_OUT` may be incomplete.
+
+Before compiling, read `LastStartedReloadId` as `initialId`. After compiling, pass it to `waitForReload`.
+Check that the report contains the expected classes and inspect their statuses. If an unrelated reload
+finishes first, advance the ID to that report's ID and wait again within the original time limit.
+The wait skips any reload already running at the initial read. If your edits join that reload,
+its report is available through `getReloads(initialId - 1)` once it finishes. Treat this report as
+ambiguous because it may also contain earlier edits. For a separate batch, let any current reload
+finish before reading `LastStartedReloadId` and compiling.
+
+If a report is `TIMED_OUT` after 60 seconds, an agent-initiated redefinition may still return class
+results. The agent updates the same history entry and keeps its ID and `TIMED_OUT` state. To check for
+late results, call `getReloads(id - 1)` and look for that ID among the last 20 reports.
+`waitForReload(id, timeoutMillis)` waits for a newer ID. Plugin results after the timeout, including
+static field updates and command errors, are missing from the timed-out report.
+
+JMX clients can read the reports as `CompositeData` and the per-loader maps as `TabularData` without agent classes.
 
 How does it work?
 =================
