@@ -184,12 +184,19 @@ class LifecycleReload {
             uncertainState.clear();
             if (startThread != null) {
                 reloadFinished.countDown();
-                try {
-                    startThread.join();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+                // Keep the reload lock until the worker has finished updating beansToStart.
+                boolean interrupted = false;
+                while (startThread.isAlive()) {
+                    try {
+                        startThread.join();
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
                 }
                 startThread = null;
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
             }
         }
     }
@@ -265,6 +272,10 @@ class LifecycleReload {
                 }
             }
             if (!bean.isRunning()) {
+                // Starting an earlier phase or a dependency can take long enough for the context to stop.
+                if (contextProcessor != null && !contextProcessor.isRunning()) {
+                    return false;
+                }
                 LOGGER.debug("Starting Lifecycle bean '{}'", beanName);
                 bean.start();
             }

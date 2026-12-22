@@ -52,7 +52,10 @@ import static org.junit.Assert.assertTrue;
  * created, as the context does at close and refresh (#775).
  */
 @RunWith(SpringJUnit4ClassRunner.class)
-@ContextConfiguration(classes = LifecycleConfiguration.class)
+// Register the beans directly. A component scan also schedules asynchronous scanner refreshes
+// that can add the previous test's class to the next reload.
+@ContextConfiguration(classes = {Engine.class, FirstWorker.class, SecondWorker.class, PlainWorker.class,
+        WorkerConfiguration.class})
 public class SmartLifecycleReloadTest {
 
     @Rule

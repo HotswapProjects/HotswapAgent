@@ -26,6 +26,9 @@ import org.springframework.context.SmartLifecycle;
 import org.springframework.context.support.GenericApplicationContext;
 
 import java.util.Collections;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -44,6 +47,66 @@ public class LifecycleReloadTest {
     @After
     public void close() {
         context.close();
+    }
+
+    @Test
+    public void stoppingContextDuringDependencyStartupPreventsFurtherStarts() {
+        reload.begin();
+        Worker dependent = register("dependent");
+        Worker dependency = new Worker() {
+            @Override
+            public void start() {
+                super.start();
+                context.stop();
+            }
+        };
+        factory.registerSingleton("dependency", dependency);
+        factory.registerDependentBean("dependency", "dependent");
+        reload.end(true);
+
+        assertEquals(1, dependency.attempts);
+        assertFalse(context.isRunning());
+        assertEquals(0, dependent.attempts);
+    }
+
+    @Test
+    public void interruptedReloadWaitsForStartupAndRestoresInterruptStatus() throws Exception {
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        Worker worker = new Worker() {
+            @Override
+            public void start() {
+                starting.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("Timed out waiting to finish startup");
+                    }
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+                super.start();
+            }
+        };
+        Thread thread = new Thread(() -> {
+            reload.begin();
+            factory.registerSingleton("worker", worker);
+            reload.end(true);
+            interrupted.set(Thread.currentThread().isInterrupted());
+        });
+        thread.start();
+        try {
+            assertTrue(starting.await(5, TimeUnit.SECONDS));
+            thread.interrupt();
+            thread.join(250);
+            assertTrue("Reload returned while start() was blocked", thread.isAlive());
+        } finally {
+            release.countDown();
+            thread.join(5000);
+        }
+        assertFalse(thread.isAlive());
+        assertTrue(interrupted.get());
+        assertTrue(worker.isRunning());
     }
 
     @Test
