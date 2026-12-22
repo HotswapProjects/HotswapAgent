@@ -18,9 +18,12 @@
  */
 package org.hotswap.agent.command.impl;
 
+import org.hotswap.agent.command.Command;
 import org.hotswap.agent.command.CommandExecutionListener;
 import org.hotswap.agent.command.ReflectionCommand;
 import org.hotswap.agent.command.Scheduler;
+import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.reload.ReloadReport;
 import org.hotswap.agent.reload.ReloadTracker;
 import org.hotswap.agent.util.test.WaitHelper;
 import org.junit.After;
@@ -33,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static junit.framework.TestCase.assertTrue;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -156,6 +160,63 @@ public class SchedulerImplTest {
 
         release.countDown();
         assertNotNull("Reload not finished after the command", tracker.waitForReload(0, 5000));
+    }
+
+    @Test
+    public void exceptionOfCommandIsInTheReport() throws Exception {
+        ReloadTracker tracker = new ReloadTracker();
+        scheduler.stop();
+        scheduler = new SchedulerImpl(false, tracker);
+        scheduler.run();
+        AgentLogger.setListener(tracker);
+        try {
+            tracker.agentRedefinitionStarted();
+            scheduler.scheduleCommand(() -> {
+                throw new IllegalStateException("failing command");
+            }, 0);
+            ReloadReport report = tracker.waitForReload(0, 5000);
+
+            assertNotNull("Reload not finished", report);
+            assertEquals(ReloadReport.State.FINISHED_WITH_ERRORS, report.getState());
+            assertEquals(1, report.getMessages().size());
+            assertEquals("java.lang.IllegalStateException: failing command", report.getMessages().get(0).getThrowable());
+        } finally {
+            AgentLogger.setListener(null);
+        }
+    }
+
+    @Test
+    public void reloadWaitsForEachExecutionOfDuplicateCommand() throws Exception {
+        ReloadTracker tracker = new ReloadTracker();
+        scheduler.stop();
+        scheduler = new SchedulerImpl(false, tracker);
+        scheduler.run();
+        final AtomicInteger executions = new AtomicInteger();
+        final CountDownLatch firstStarted = new CountDownLatch(1);
+        final CountDownLatch secondStarted = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        Command duplicate = () -> {
+            if (executions.getAndIncrement() > 0) {
+                secondStarted.countDown();
+                return;
+            }
+            firstStarted.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+
+        tracker.agentRedefinitionStarted();
+        scheduler.scheduleCommand(duplicate, 0);
+        assertTrue("Command not executed", firstStarted.await(5, TimeUnit.SECONDS));
+        scheduler.scheduleCommand(duplicate, 0, Scheduler.DuplicateSheduleBehaviour.RUN_DUPLICATE);
+        assertTrue("Duplicate not executed", secondStarted.await(5, TimeUnit.SECONDS));
+        assertNull("Reload finished before the first execution", tracker.waitForReload(0, 700));
+
+        release.countDown();
+        assertNotNull("Reload not finished after the commands", tracker.waitForReload(0, 5000));
     }
 
     @Test

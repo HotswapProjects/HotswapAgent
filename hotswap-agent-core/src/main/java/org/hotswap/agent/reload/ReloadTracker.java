@@ -21,6 +21,7 @@ package org.hotswap.agent.reload;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
@@ -56,7 +57,7 @@ public class ReloadTracker implements AgentLogger.Listener {
     // classes takes a while. A redefined class finishes the wait as soon as its count moves.
     static final long EXTERNAL_REDEFINITION_TIMEOUT = 5000;
 
-    // a reload still waiting for commands after this time is finished anyway
+    // a reload still waiting for commands after this time is finished anyway, as TIMED_OUT
     static final long MAX_DURATION = 60000;
 
     private final Object lock = new Object();
@@ -184,11 +185,7 @@ public class ReloadTracker implements AgentLogger.Listener {
         synchronized (lock) {
             Reload reload = current;
             if (reload != null) {
-                if (reload.messages.size() < MAX_MESSAGES) {
-                    reload.messages.add(entry);
-                } else {
-                    reload.droppedMessages++;
-                }
+                reload.add(entry);
             }
         }
     }
@@ -248,7 +245,7 @@ public class ReloadTracker implements AgentLogger.Listener {
             if (note != null) {
                 reload.messages.add(new Message(now, AgentLogger.Level.WARNING.name(), ReloadTracker.class.getName(), note, null));
             }
-            ReloadReport report = reload.report(now, redefinitions);
+            ReloadReport report = reload.report(now, redefinitions, note != null);
             finished.add(report);
             if (finished.size() > HISTORY) {
                 finished.removeFirst();
@@ -264,7 +261,7 @@ public class ReloadTracker implements AgentLogger.Listener {
      */
     public ReloadReport getCurrent() {
         synchronized (lock) {
-            return current != null ? current.report(0, null) : null;
+            return current != null ? current.report(0, null, false) : null;
         }
     }
 
@@ -334,6 +331,7 @@ public class ReloadTracker implements AgentLogger.Listener {
         final Map<Key, Entry> entries = new LinkedHashMap<>();
         final List<Message> messages = new ArrayList<>();
         int droppedMessages;
+        boolean errorLogged;
 
         Reload(long id, long startTime) {
             this.id = id;
@@ -352,12 +350,39 @@ public class ReloadTracker implements AgentLogger.Listener {
         }
 
         /**
+         * Keep the message. If there are too many, an error replaces the oldest less important message and the other
+         * messages are dropped.
+         */
+        void add(Message message) {
+            boolean error = AgentLogger.Level.ERROR.name().equals(message.getLevel());
+            errorLogged |= error;
+            if (messages.size() >= MAX_MESSAGES) {
+                droppedMessages++;
+                if (!error || !removeOldest(AgentLogger.Level.RELOAD) && !removeOldest(AgentLogger.Level.WARNING)) {
+                    return;
+                }
+            }
+            messages.add(message);
+        }
+
+        private boolean removeOldest(AgentLogger.Level level) {
+            for (Iterator<Message> it = messages.iterator(); it.hasNext(); ) {
+                if (it.next().getLevel().equals(level.name())) {
+                    it.remove();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
          * @param endTime       0 while in progress
          * @param redefinitions the redefinition counts read at the end
+         * @param timedOut      something was still running at the end
          */
-        ReloadReport report(long endTime, Map<Entry, Integer> redefinitions) {
+        ReloadReport report(long endTime, Map<Entry, Integer> redefinitions, boolean timedOut) {
             List<ClassReport> classes = new ArrayList<>();
-            boolean errors = false;
+            boolean errors = errorLogged;
             for (Entry entry : entries.values()) {
                 Status status;
                 if (entry.agentResult != null) {
@@ -373,10 +398,8 @@ public class ReloadTracker implements AgentLogger.Listener {
                 classes.add(new ClassReport(entry.className, entry.classLoaderName, entry.source, status, entry.error,
                         entry.staticFields));
             }
-            for (Message message : messages) {
-                errors |= AgentLogger.Level.ERROR.name().equals(message.getLevel());
-            }
             ReloadReport.State state = endTime == 0 ? ReloadReport.State.IN_PROGRESS
+                    : timedOut ? ReloadReport.State.TIMED_OUT
                     : errors ? ReloadReport.State.FINISHED_WITH_ERRORS : ReloadReport.State.FINISHED;
             return new ReloadReport(id, startTime, endTime, state, classes, messages, droppedMessages);
         }
