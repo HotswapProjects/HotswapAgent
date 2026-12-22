@@ -23,6 +23,7 @@ import java.lang.instrument.ClassDefinition;
 import java.lang.instrument.Instrumentation;
 import java.security.ProtectionDomain;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -161,7 +162,9 @@ public class PluginManager {
         if (scheduler == null) {
             String property = System.getProperty("hotswapagent.disableJbrHotswap");
             boolean isOnClsRedefinedSupported = JBR.isHotswapSupported() && !Boolean.parseBoolean(property);
-            scheduler = new SchedulerImpl(isOnClsRedefinedSupported, reloadTracker);
+            scheduler = new SchedulerImpl(isOnClsRedefinedSupported, reloadTracker,
+                    Boolean.parseBoolean(System.getProperty("hotswapagent.jmx", "true"))
+                            ? () -> HotswapAgentManagement.register(this) : null);
             if (isOnClsRedefinedSupported) {
                 JBR.getHotswap().addListener(new Hotswap.Listener() {
                     @Override
@@ -185,7 +188,7 @@ public class PluginManager {
     }
 
     ClassLoaderDefineClassPatcher classLoaderPatcher = new ClassLoaderDefineClassPatcher();
-    Map<ClassLoader, PluginConfiguration> classLoaderConfigurations = new HashMap<>();
+    Map<ClassLoader, PluginConfiguration> classLoaderConfigurations = Collections.synchronizedMap(new HashMap<>());
     Set<ClassLoaderInitListener> classLoaderInitListeners = new HashSet<>();
 
     public void registerClassLoaderInitListener(ClassLoaderInitListener classLoaderInitListener) {

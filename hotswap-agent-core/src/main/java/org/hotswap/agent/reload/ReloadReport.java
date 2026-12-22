@@ -28,6 +28,12 @@ import java.util.List;
  */
 public class ReloadReport {
 
+    /** Stable key shared by reports and the per-loader management attributes. */
+    public static String loaderName(ClassLoader loader) {
+        return loader == null ? "bootstrap"
+                : loader.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(loader));
+    }
+
     public enum State {
         IN_PROGRESS,
         FINISHED,

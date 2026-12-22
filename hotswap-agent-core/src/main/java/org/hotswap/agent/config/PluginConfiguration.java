@@ -26,8 +26,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.SortedSet;
 import java.util.StringTokenizer;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 import org.hotswap.agent.HotswapAgent;
@@ -59,6 +63,7 @@ public class PluginConfiguration {
     private static final String EXCLUDED_CLASS_LOADERS_KEY = "excludedClassLoaderPatterns";
 
     Properties properties = new HotswapProperties();
+    private Set<String> fileKeys;
 
     // if the property is not defined in this classloader, look for parent classloader and it's configuration
     PluginConfiguration parent;
@@ -94,6 +99,43 @@ public class PluginConfiguration {
         }
     }
 
+    private void applySystemProperties() {
+        fileKeys = properties.stringPropertyNames();
+        properties.putAll(System.getProperties());
+    }
+
+    // Only expose agent properties, never the entire JVM application configuration.
+    Map<String, String> effectiveProperties() {
+        Map<String, String> result = inheritedProperties();
+        if (HotswapAgent.isAutoHotswap()) {
+            result.put("autoHotswap", "true");
+        }
+        SortedSet<String> disabled = HotswapAgent.getDisabledPlugins();
+        disabled.addAll(getDisabledPlugins());
+        disabled.remove("");
+        result.put("disabledPlugins", String.join(",", disabled));
+        return result;
+    }
+
+    private Map<String, String> inheritedProperties() {
+        Map<String, String> result = parent == null ? new TreeMap<>() : parent.inheritedProperties();
+        for (String key : properties.stringPropertyNames()) {
+            if (fileKeys == null || fileKeys.contains(key) || key.startsWith("LOGGER.")
+                    || SYSTEM_OPTIONS.contains(key)) {
+                result.put(key, properties.getProperty(key));
+            }
+        }
+        return result;
+    }
+
+    private static final List<String> SYSTEM_OPTIONS = Arrays.asList(
+            "LOGGER", "LOGGER_DATETIME_FORMAT", "LOG_TO_CONSOLE", "LOGFILE", "LOGFILE.append", "disabledPlugins", "pluginPackages",
+            INCLUDED_CLASS_LOADERS_KEY, EXCLUDED_CLASS_LOADERS_KEY, "extraClasspath", "watchResources", "webappDir",
+            "autoHotswap", "autoHotswap.port", "autoHotswap.skipUnchangedClasses", "skipUnchangedResources",
+            "classInit.staticFields", "spring.basePackagePrefix", "osgiEquinox.debugMode",
+            "owb.beanReloadStrategy", "owb.waitOnCreate", "owb.waitOnRedefine", "weld.beanReloadStrategy",
+            "deltaspike.waitOnRedefine", "vaadin.watched-packages", "vaadin.liveReloadQuietTime");
+
     private void loadConfigurationFile() {
 
         try {
@@ -103,7 +145,7 @@ public class PluginConfiguration {
                 configurationURL = resourceNameToURL(externalPropertiesFile);
                 properties.load(configurationURL.openStream());
                 containsPropertyFileDirectly = true;
-                properties.putAll(System.getProperties());
+                applySystemProperties();
                 return;
             }
 
@@ -124,7 +166,7 @@ public class PluginConfiguration {
                 }
 
                 // Add logging properties defined in jvm argument like -DLOGGER=warning
-                properties.putAll(System.getProperties());
+                applySystemProperties();
 
             } catch (Exception e) {
                 LOGGER.error("Error while loading 'hotswap-agent.properties' from base URL " + configurationURL, e);
