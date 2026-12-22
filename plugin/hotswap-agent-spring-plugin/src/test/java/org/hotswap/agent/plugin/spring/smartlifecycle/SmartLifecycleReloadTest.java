@@ -21,9 +21,12 @@ package org.hotswap.agent.plugin.spring.smartlifecycle;
 import org.hotswap.agent.plugin.spring.BaseTestUtil;
 import org.hotswap.agent.plugin.spring.ClassSwappingRule;
 import org.hotswap.agent.plugin.spring.reload.SpringChangedAgent;
+import org.hotswap.agent.plugin.spring.smartlifecyclebak.AtomicWorker;
 import org.hotswap.agent.plugin.spring.smartlifecyclebak.EngineV2;
 import org.hotswap.agent.plugin.spring.smartlifecyclebak.FailingFirstWorker;
 import org.hotswap.agent.plugin.spring.smartlifecyclebak.FirstWorkerV2;
+import org.hotswap.agent.plugin.spring.smartlifecyclebak.LockedWorker;
+import org.hotswap.agent.plugin.spring.smartlifecyclebak.RenamedWorker;
 import org.hotswap.agent.plugin.spring.smartlifecyclebak.WorkerConfigurationV2;
 import org.junit.After;
 import org.junit.Before;
@@ -130,6 +133,37 @@ public class SmartLifecycleReloadTest {
         assertTrue(newFirst.isRunning());
         assertSame(second, bean("secondWorker"));
         assertTrue(second.isRunning());
+    }
+
+    @Test
+    public void renamedRunningFieldDoesNotPreventStartup() throws Exception {
+        checkReplacement(RenamedWorker.class);
+    }
+
+    @Test
+    public void uninitializedRunningFieldDoesNotPreventStartup() throws Exception {
+        checkReplacement(AtomicWorker.class);
+    }
+
+    @Test
+    public void exceptionInStopDoesNotWaitForThePhaseTimeout() throws Exception {
+        // The old instance has a null lock. The swapping rule waits 10 s, Spring 5 normally waits 30 s.
+        checkReplacement(LockedWorker.class);
+    }
+
+    private void checkReplacement(Class<?> replacement) throws Exception {
+        ConfiguredWorker original = bean("configuredWorker");
+        assertTrue(original.isRunning());
+        swappingRule.swapClasses(ConfiguredWorker.class, replacement, 1);
+        ConfiguredWorker current = bean("configuredWorker");
+        assertNotSame(original, current);
+        assertTrue(current.isRunning());
+        if (replacement == LockedWorker.class) {
+            assertEquals(asList("stop configured", "start configured"), LifecycleEvents.get());
+        }
+        // Restore the state field while the context is still registered with SpringChangedAgent.
+        swappingRule.swapClasses(ConfiguredWorker.class, ConfiguredWorker.class, 2);
+        assertTrue(this.<ConfiguredWorker>bean("configuredWorker").isRunning());
     }
 
     @Test

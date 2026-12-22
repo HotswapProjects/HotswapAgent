@@ -300,6 +300,7 @@ public class SpringBeanReload {
         }
 
         filterSpringClasses(context);
+        lifecycleReload.classesChanged(context.classes);
 
         if (first && !context.hasChange(beanFactory)) {
             LOGGER.info("no change, ignore reloading '{}'", ObjectUtils.identityToString(beanFactory));
