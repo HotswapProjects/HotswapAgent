@@ -23,8 +23,9 @@ import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.util.Version;
 
 import java.lang.instrument.Instrumentation;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentSkipListSet;
 
 /**
  * Register the agent and initialize plugin manager singleton instance.
@@ -45,7 +46,7 @@ public class HotswapAgent {
      * <p/>
      * Plugin might be disabled in hotswap-agent.properties for application classloaders as well.
      */
-      private static Set<String> disabledPlugins = new HashSet<>();
+    private static final SortedSet<String> disabledPlugins = new ConcurrentSkipListSet<>(String.CASE_INSENSITIVE_ORDER);
 
     /**
      * Default value for autoHotswap property.
@@ -77,7 +78,9 @@ public class HotswapAgent {
             }
             initialized = true;
         }
-        LOGGER.info("Loading Hotswap agent {} - unlimited runtime class redefinition.", Version.version());
+        String version = Version.version();
+        System.setProperty("hotswapagent.version", version);
+        LOGGER.info("Loading Hotswap agent {} - unlimited runtime class redefinition.", version);
         fixJboss7Modules();
         PluginManager.getInstance().init(inst);
         LOGGER.debug("Hotswap agent initialized.");
@@ -90,7 +93,7 @@ public class HotswapAgent {
             LOGGER.info("disable plugin from system properties are "+property);
             String[] values = property.split(",");
             for (String value : values) {
-                disabledPlugins.add(value.toLowerCase());
+                disabledPlugins.add(value.trim());
             }
         }
         if (args == null)
@@ -106,7 +109,7 @@ public class HotswapAgent {
             String optionValue = val[1];
 
             if ("disablePlugin".equals(option)) {
-                disabledPlugins.add(optionValue.toLowerCase());
+                disabledPlugins.add(optionValue.trim());
             } else if ("autoHotswap".equals(option)) {
                 autoHotswap = Boolean.valueOf(optionValue);
             } else if ("propertiesFilePath".equals(option)) {
@@ -141,7 +144,12 @@ public class HotswapAgent {
      * @return true if the plugin is disabled
      */
     public static boolean isPluginDisabled(String pluginName) {
-        return disabledPlugins.contains(pluginName.toLowerCase());
+        return disabledPlugins.contains(pluginName);
+    }
+
+    /** Snapshot of plugins disabled globally by the agent arguments or system property. */
+    public static SortedSet<String> getDisabledPlugins() {
+        return new TreeSet<>(disabledPlugins);
     }
 
     /**

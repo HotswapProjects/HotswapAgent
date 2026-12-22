@@ -28,6 +28,7 @@ import org.hotswap.agent.reload.ReloadTracker;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 /**
  * Default command scheduler implementation.
@@ -62,6 +63,10 @@ public class SchedulerImpl implements Scheduler {
     // The scheduler adds entries under scheduledCommands, executor threads remove them on completion.
     private final Map<ScheduleCommandConfig, Command> reloadCommands = new ConcurrentHashMap<>();
 
+    private static final long REGISTRATION_INTERVAL = 3000;
+    private BooleanSupplier registerManagement;
+    private long nextRegistration;
+
     private boolean threadStartFailed;
 
     private final AtomicInteger redefinitionSteps = new AtomicInteger();
@@ -77,6 +82,12 @@ public class SchedulerImpl implements Scheduler {
     }
 
     public SchedulerImpl(boolean isOnClsRedefinedSupported, ReloadTracker reloadTracker) {
+        this(isOnClsRedefinedSupported, reloadTracker, null);
+    }
+
+    public SchedulerImpl(boolean isOnClsRedefinedSupported, ReloadTracker reloadTracker, BooleanSupplier registerManagement) {
+        this.registerManagement = registerManagement;
+        this.nextRegistration = System.currentTimeMillis() + REGISTRATION_INTERVAL;
         this.isOnClsRedefinedSupported = isOnClsRedefinedSupported;
         this.reloadTracker = reloadTracker;
     }
@@ -256,6 +267,22 @@ public class SchedulerImpl implements Scheduler {
         executor.start();
     }
 
+    private void registerManagementIfReady() {
+        if (registerManagement == null || System.currentTimeMillis() < nextRegistration) {
+            return;
+        }
+        nextRegistration = System.currentTimeMillis() + REGISTRATION_INTERVAL;
+        try {
+            if (registerManagement.getAsBoolean()) {
+                registerManagement = null;
+            }
+        } catch (RuntimeException | LinkageError e) {
+            // java.management may be absent from a custom runtime.
+            registerManagement = null;
+            LOGGER.warning("Cannot register the HotswapAgent MXBean", e);
+        }
+    }
+
     @Override
     public void run() {
         runner = new Thread() {
@@ -267,6 +294,7 @@ public class SchedulerImpl implements Scheduler {
                     if (stopped || !processCommands())
                         break;
                     updateReload();
+                    registerManagementIfReady();
                     cycleFailed = false;
                 } catch (Throwable t) {
                     LOGGER.log(cycleFailed ? AgentLogger.Level.DEBUG : AgentLogger.Level.ERROR,

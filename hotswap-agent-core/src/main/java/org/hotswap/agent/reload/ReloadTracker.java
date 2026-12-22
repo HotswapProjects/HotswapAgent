@@ -88,6 +88,13 @@ public class ReloadTracker implements AgentLogger.Listener {
         this.maxDuration = maxDuration;
     }
 
+    /** @return the latest reload ID, including a reload in progress, or zero before the first reload */
+    public long getLastStartedReloadId() {
+        synchronized (lock) {
+            return lastId;
+        }
+    }
+
     /**
      * @return true if a reload is in progress
      */
@@ -456,8 +463,7 @@ public class ReloadTracker implements AgentLogger.Listener {
         Entry(ClassLoader classLoader, Class<?> clazz) {
             this.clazz = clazz;
             this.className = clazz.getName();
-            this.classLoaderName = classLoader == null ? "bootstrap"
-                    : classLoader.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(classLoader));
+            this.classLoaderName = ReloadReport.loaderName(classLoader);
         }
     }
 
