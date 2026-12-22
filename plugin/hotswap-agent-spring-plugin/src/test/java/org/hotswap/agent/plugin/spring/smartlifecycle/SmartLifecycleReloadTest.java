@@ -211,6 +211,20 @@ public class SmartLifecycleReloadTest {
         assertTrue(this.<AbstractWorker>bean("firstWorker").isRunning());
     }
 
+    @Test
+    public void failedStartIsNotRetriedWhileContextIsStopped() throws Exception {
+        swappingRule.swapClasses(FirstWorker.class, FailingFirstWorker.class, 1);
+        assertFalse(this.<AbstractWorker>bean("firstWorker").isRunning());
+        applicationContext.stop();
+        try {
+            swappingRule.swapClasses(FirstWorker.class, FirstWorker.class, 2);
+            assertFalse(applicationContext.isRunning());
+            assertFalse(this.<AbstractWorker>bean("firstWorker").isRunning());
+        } finally {
+            applicationContext.start();
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private <T> T bean(String beanName) {
         return (T) beanFactory.getSingleton(beanName);
