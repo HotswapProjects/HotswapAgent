@@ -23,6 +23,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -156,6 +157,31 @@ public class ReloadReportTest {
         assertEquals(Status.REJECTED, classA.getStatus());
         assertNotNull(classA.getError());
         assertNull(classA.getStaticFields());
+    }
+
+    /**
+     * JBR does not report the end of a rejected redefinition, the report must not wait for it.
+     */
+    @Test
+    public void rejectedAgentRedefinitionIsReportedWithoutWaiting() throws Exception {
+        start(null, "class A { static List<String> l = Arrays.asList(\"1\"); }");
+        // from now on the scheduler expects JBR to report the end of a redefinition
+        app.hotswap("class A { static List<String> l = Arrays.asList(\"2\"); }");
+        since = report().getId();
+        byte[] bytecode = withFinalSuperclass(app.definitions("class A { static List<String> l = Arrays.asList(\"3\"); }").get(app.load("A")));
+        try {
+            // not by App.rejected(), which tells the scheduler that the redefinition is over
+            PluginManager.getInstance().hotswap(new HashMap<>(Collections.<Class<?>, byte[]>singletonMap(app.load("A"), bytecode)));
+            fail("the redefinition should be rejected");
+        } catch (IllegalStateException | LinkageError | InternalError expected) {
+            // hotswap() wraps exceptions, but not errors
+        }
+
+        ReloadReport report = tracker().waitForReload(since, 5000);
+        assertNotNull("The report waits for the end of the rejected redefinition", report);
+        assertEquals(report.toString(), State.FINISHED_WITH_ERRORS, report.getState());
+        assertEquals(Status.REJECTED, classA(report).getStatus());
+        assertTrue("reloadFlag is not reset", app.waitForReload());
     }
 
     @Test

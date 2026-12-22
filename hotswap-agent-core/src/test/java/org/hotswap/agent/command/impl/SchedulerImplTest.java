@@ -112,6 +112,23 @@ public class SchedulerImplTest {
     }
 
     @Test
+    public void commandDoesNotWaitForTheEndOfRejectedRedefinition() throws Exception {
+        scheduler.stop();
+        scheduler = new SchedulerImpl(true);
+        scheduler.run();
+        scheduler.onClassesRedefined();
+        final WaitHelper.ResultHolder resultHolder = new WaitHelper.ResultHolder();
+        command.setCommandExecutionListener(result -> resultHolder.result = true);
+
+        scheduler.onRedefinitionStepStarted();
+        scheduler.scheduleCommandOnClassesRedefinedOrTimeout(command, 0);
+        scheduler.onRedefinitionStepFinished();
+        scheduler.onRedefinitionRejected();
+
+        assertTrue("Command waits for the end of the rejected redefinition", WaitHelper.waitForResult(resultHolder, 5000));
+    }
+
+    @Test
     public void reloadFinishesAfterTheCommandsScheduledDuringIt() throws Exception {
         ReloadTracker tracker = new ReloadTracker();
         scheduler.stop();

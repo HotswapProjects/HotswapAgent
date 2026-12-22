@@ -300,6 +300,11 @@ public class SchedulerImpl implements Scheduler {
     }
 
     @Override
+    public void onRedefinitionRejected() {
+        redefinitionEndExpected = 0;
+    }
+
+    @Override
     public void onClassesRedefined() {
         redefinitionReported = true;
         redefinitionEndExpected = 0;
