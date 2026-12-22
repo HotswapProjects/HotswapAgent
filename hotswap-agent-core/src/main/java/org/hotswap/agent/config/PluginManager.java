@@ -356,6 +356,9 @@ public class PluginManager {
                     } finally {
                         reloadTracker.agentRedefinitionFinished(reloadMap.keySet(), error);
                         scheduler.onRedefinitionStepFinished();
+                        if (error != null) {
+                            scheduler.onRedefinitionRejected();
+                        }
                         hotswapTransformer.getStaticInitializers().agentRedefinitionFinished(redefined);
                     }
                     // under the lock, so that another hotswap of the same class cannot finish in between

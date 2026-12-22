@@ -108,6 +108,13 @@ public interface Scheduler {
     }
 
     /**
+     * This method is invoked when the JVM rejected a redefinition made by the agent. The JVM does not report the end
+     * of such a redefinition by {@link #onClassesRedefined()}, so the scheduler must not wait for it.
+     */
+    default void onRedefinitionRejected() {
+    }
+
+    /**
      * This method is invoked when classes are redefined.
      *
      * It is expected to be used as a callback for performing necessary actions

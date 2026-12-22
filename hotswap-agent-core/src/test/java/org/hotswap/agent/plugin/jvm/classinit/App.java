@@ -146,7 +146,7 @@ class App implements AutoCloseable {
             // hotswap() wraps exceptions, but not errors, e.g. VerifyError
             if (transformed.get()) {
                 // JBR does not report the end of a rejected redefinition, the scheduler would wait 10s for it
-                PluginManager.getInstance().getScheduler().onClassesRedefined();
+                PluginManager.getInstance().getScheduler().onRedefinitionRejected();
                 assertTrue("reloadFlag is not reset", waitForReload());
             } else {
                 // nothing was scheduled, but a command of an earlier redefinition may still wait: keep its flag,
