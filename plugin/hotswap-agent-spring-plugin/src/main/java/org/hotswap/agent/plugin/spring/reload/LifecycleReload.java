@@ -136,10 +136,16 @@ class LifecycleReload {
      * runs: from the lowest phase, each after the beans it depends on. A bean that fails to start is started by the
      * next reload. A recreated bean that did not run, e.g. one stopped on purpose, is not started.
      */
-    void end() {
+    void end(boolean completed) {
         reloadThread = null;
         stoppedBeans.clear();
         try {
+            // A failed reload may have removed definitions it has not registered again yet.
+            // After a completed reload, a future bean with a deleted name has its own startup policy.
+            if (completed) {
+                beansToStart.removeIf(name -> beanFactory.containsSingleton(name)
+                        ? getLifecycleBean(name) == null : !beanFactory.containsBeanDefinition(name));
+            }
             if (contextProcessor != null && contextProcessor.isRunning()) {
                 for (String beanName : beanFactory.getSingletonNames()) {
                     Lifecycle bean = getLifecycleBean(beanName);
@@ -196,6 +202,10 @@ class LifecycleReload {
     }
 
     private void start() {
+        // A retry or a thread created before stop() must also respect a stopped context.
+        if (contextProcessor != null && !contextProcessor.isRunning()) {
+            return;
+        }
         Map<String, Lifecycle> beans = new LinkedHashMap<>();
         for (String beanName : beanFactory.getSingletonNames()) {
             Lifecycle bean = beansToStart.contains(beanName) ? getLifecycleBean(beanName) : null;
@@ -207,29 +217,42 @@ class LifecycleReload {
         for (Map.Entry<String, Lifecycle> entry : beans.entrySet()) {
             phases.computeIfAbsent(getPhase(entry.getValue()), phase -> new ArrayList<>()).add(entry.getKey());
         }
+        Set<String> starting = new HashSet<>();
         for (List<String> beanNames : phases.values()) {
             for (String beanName : beanNames) {
-                doStart(beans, beanName);
+                doStart(beans, beanName, starting);
             }
         }
     }
 
-    private void doStart(Map<String, Lifecycle> beans, String beanName) {
+    private boolean doStart(Map<String, Lifecycle> beans, String beanName, Set<String> starting) {
+        if (!beansToStart.contains(beanName) || starting.contains(beanName)) {
+            // Outside this reload, already started, or a back edge in a dependency cycle.
+            return true;
+        }
         Lifecycle bean = beans.remove(beanName);
         if (bean == null) {
-            return;
+            // Missing or already failed this time. Leave its dependents pending for the next reload.
+            return false;
         }
-        for (String dependency : beanFactory.getDependenciesForBean(beanName)) {
-            doStart(beans, dependency);
-        }
+        starting.add(beanName);
         try {
+            for (String dependency : beanFactory.getDependenciesForBean(beanName)) {
+                if (!doStart(beans, dependency, starting)) {
+                    return false;
+                }
+            }
             if (!bean.isRunning()) {
                 LOGGER.debug("Starting Lifecycle bean '{}'", beanName);
                 bean.start();
             }
             beansToStart.remove(beanName);
+            return true;
         } catch (Throwable e) {
             LOGGER.error("Failed to start Lifecycle bean '{}'", e, beanName);
+            return false;
+        } finally {
+            starting.remove(beanName);
         }
     }
 

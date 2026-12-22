@@ -263,6 +263,7 @@ public class SpringBeanReload {
         }
         boolean allowBeanDefinitionOverriding = BeanFactoryProcessor.isAllowBeanDefinitionOverriding(beanFactory);
         long now = System.currentTimeMillis();
+        boolean completed = false;
         ClassLoader origContextClassLoader = null;
         try {
             origContextClassLoader = ClassUtils.overrideThreadContextClassLoader(beanFactory.getBeanClassLoader());
@@ -277,9 +278,10 @@ public class SpringBeanReload {
                 first = false;
             } while (checkHasChange() && printReloadLog());
 
+            completed = true;
             return true;
         } finally {
-            lifecycleReload.end();
+            lifecycleReload.end(completed);
             ClassUtils.overrideThreadContextClassLoader(origContextClassLoader);
             beanFactoryAssistant.increaseReloadTimes();
             BeanFactoryProcessor.setAllowBeanDefinitionOverriding(beanFactory, allowBeanDefinitionOverriding);
