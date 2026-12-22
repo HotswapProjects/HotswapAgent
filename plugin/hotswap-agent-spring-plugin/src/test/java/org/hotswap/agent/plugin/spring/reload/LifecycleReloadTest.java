@@ -118,6 +118,32 @@ public class LifecycleReloadTest {
         assertTrue(replacement.isRunning());
     }
 
+    @Test
+    public void unreadableStateUsesAutoStartupOfReplacement() {
+        Worker original = register("worker");
+        original.start();
+        reload.begin();
+        original.unreadable = true;
+        reload.stop(Collections.singleton("worker"));
+        factory.destroySingleton("worker");
+        Worker replacement = register("worker");
+        reload.end(true);
+        assertTrue(replacement.isRunning());
+    }
+
+    @Test
+    public void changedClassRespectsDisabledAutoStartup() {
+        register("worker");
+        reload.begin();
+        reload.classesChanged(Collections.singleton(Worker.class));
+        reload.stop(Collections.singleton("worker"));
+        factory.destroySingleton("worker");
+        Worker replacement = register("worker");
+        replacement.autoStartup = false;
+        reload.end(true);
+        assertFalse(replacement.isRunning());
+    }
+
     private void removeRunningWorker(boolean completed) {
         Worker worker = register("worker");
         worker.start();
@@ -137,6 +163,7 @@ public class LifecycleReloadTest {
     private static class Worker implements SmartLifecycle {
         boolean autoStartup = true;
         boolean fail;
+        boolean unreadable;
         boolean running;
         int attempts;
 
@@ -156,6 +183,9 @@ public class LifecycleReloadTest {
 
         @Override
         public boolean isRunning() {
+            if (unreadable) {
+                throw new IllegalStateException("Cannot read state");
+            }
             return running;
         }
 

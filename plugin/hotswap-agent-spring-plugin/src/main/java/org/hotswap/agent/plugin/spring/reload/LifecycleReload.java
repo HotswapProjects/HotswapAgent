@@ -20,6 +20,7 @@ package org.hotswap.agent.plugin.spring.reload;
 
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.util.ReflectionHelper;
+import org.hotswap.agent.util.spring.util.ClassUtils;
 import org.springframework.beans.factory.BeanFactoryUtils;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.Lifecycle;
@@ -42,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Stops the running {@link Lifecycle} beans that a reload destroys, and starts the beans that it creates, as the
@@ -59,6 +61,9 @@ class LifecycleReload {
     private final Set<String> beansToStart = new HashSet<>();
     // the names of the Lifecycle singletons that exist before the reload
     private final Set<String> existingBeans = new HashSet<>();
+    private final Set<Class<?>> changedClasses = new HashSet<>();
+    // The new isRunning() may read a renamed or uninitialized field of the old instance.
+    private final Map<String, Lifecycle> uncertainState = new LinkedHashMap<>();
     // the instances that the reload has asked to stop
     private final Set<Lifecycle> stoppedBeans = Collections.newSetFromMap(new IdentityHashMap<>());
     // the processor the context uses, a reload may create the bean of the bean factory again
@@ -89,6 +94,10 @@ class LifecycleReload {
         reloadThread = Thread.currentThread();
     }
 
+    void classesChanged(Collection<Class<?>> classes) {
+        changedClasses.addAll(classes);
+    }
+
     /**
      * Stops the running Lifecycle beans among the given beans and the beans that depend on them, which Spring
      * destroys with them, in the order the context stops them at close.
@@ -109,7 +118,8 @@ class LifecycleReload {
                 continue;
             }
             Lifecycle bean = getLifecycleBean(beanName);
-            if (bean != null && isRunning(beanName, bean) && stoppedBeans.add(bean)) {
+            if (bean != null && !stoppedBeans.contains(bean) && isRunning(beanName, bean)) {
+                stoppedBeans.add(bean);
                 runningBeans.put(beanName, bean);
             }
             namesToCheck.addAll(Arrays.asList(beanFactory.getDependentBeans(beanName)));
@@ -134,7 +144,8 @@ class LifecycleReload {
     /**
      * Starts the beans that a reload stopped, and the new SmartLifecycle beans with auto startup when the context
      * runs: from the lowest phase, each after the beans it depends on. A bean that fails to start is started by the
-     * next reload. A recreated bean that did not run, e.g. one stopped on purpose, is not started.
+     * next reload. Preserve a stopped bean unless its own class changed or its state could not be read.
+     * In those cases use the replacement's auto-start policy.
      */
     void end(boolean completed) {
         reloadThread = null;
@@ -149,7 +160,16 @@ class LifecycleReload {
             if (contextProcessor != null && contextProcessor.isRunning()) {
                 for (String beanName : beanFactory.getSingletonNames()) {
                     Lifecycle bean = getLifecycleBean(beanName);
-                    if (bean != null && !existingBeans.contains(beanName) && isAutoStartup(beanName, bean)) {
+                    Lifecycle previous = uncertainState.get(beanName);
+                    if (bean == null || beansToStart.contains(beanName) || previous == bean
+                            || (existingBeans.contains(beanName) && previous == null)) {
+                        continue;
+                    }
+                    if (isAutoStartup(beanName, bean)) {
+                        if (previous != null) {
+                            LOGGER.warning("Starting replacement for SmartLifecycle bean '{}' because its previous "
+                                    + "state is uncertain. The old instance may still be running.", beanName);
+                        }
                         beansToStart.add(beanName);
                     }
                 }
@@ -160,6 +180,8 @@ class LifecycleReload {
         } catch (Throwable e) {
             LOGGER.error("Failed to find the Lifecycle beans to start", e);
         } finally {
+            changedClasses.clear();
+            uncertainState.clear();
             if (startThread != null) {
                 reloadFinished.countDown();
                 try {
@@ -277,13 +299,19 @@ class LifecycleReload {
         }
     }
 
-    private static boolean isRunning(String beanName, Lifecycle bean) {
+    private boolean isRunning(String beanName, Lifecycle bean) {
         try {
-            return bean.isRunning();
+            if (bean.isRunning()) {
+                return true;
+            }
+            if (changedClasses.contains(ClassUtils.getUserClass(bean))) {
+                uncertainState.put(beanName, bean);
+            }
         } catch (Throwable e) {
+            uncertainState.put(beanName, bean);
             LOGGER.warning("Failed to check if Lifecycle bean '{}' is running", e, beanName);
-            return false;
         }
+        return false;
     }
 
     private static boolean isAutoStartup(String beanName, Lifecycle bean) {
@@ -334,12 +362,68 @@ class LifecycleReload {
 
         @Override
         protected Map<String, Lifecycle> getLifecycleBeans() {
-            return new LinkedHashMap<>(beans);
+            Map<String, Lifecycle> result = new LinkedHashMap<>();
+            beans.forEach((name, bean) -> result.put(name, bean instanceof SmartLifecycle
+                    ? new SmartStop(name, (SmartLifecycle) bean) : bean));
+            return result;
         }
 
         @Override
         protected int getPhase(Lifecycle bean) {
             return LifecycleReload.getPhase(bean);
+        }
+    }
+
+    // Spring 5 waits for the full phase timeout if stop(callback) throws without invoking the callback.
+    private static final class SmartStop implements SmartLifecycle {
+        private final String name;
+        private final SmartLifecycle bean;
+
+        SmartStop(String name, SmartLifecycle bean) {
+            this.name = name;
+            this.bean = bean;
+        }
+
+        @Override
+        public void stop(Runnable callback) {
+            // A bean may call back before throwing or from another thread after throwing.
+            AtomicBoolean completed = new AtomicBoolean();
+            Runnable once = () -> {
+                if (completed.compareAndSet(false, true)) {
+                    callback.run();
+                }
+            };
+            try {
+                bean.stop(once);
+            } catch (Throwable e) {
+                once.run();
+                LOGGER.warning("Failed to stop SmartLifecycle bean '{}'. The old instance may still be running.", e, name);
+            }
+        }
+
+        @Override
+        public int getPhase() {
+            return bean.getPhase();
+        }
+
+        @Override
+        public boolean isAutoStartup() {
+            return bean.isAutoStartup();
+        }
+
+        @Override
+        public boolean isRunning() {
+            return bean.isRunning();
+        }
+
+        @Override
+        public void start() {
+            bean.start();
+        }
+
+        @Override
+        public void stop() {
+            bean.stop();
         }
     }
 }
