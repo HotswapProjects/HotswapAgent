@@ -59,12 +59,14 @@ public class SpringBeanReload {
 
     private final BeanNameGenerator beanNameGenerator;
     private final BeanFactoryAssistant beanFactoryAssistant;
+    private final LifecycleReload lifecycleReload;
 
     private Class<?> repositoryClass;
     private Class<?> localContainerEntityManagerFactoryBeanClass;
 
     public SpringBeanReload(DefaultListableBeanFactory beanFactory) {
         this.beanFactoryAssistant = new BeanFactoryAssistant(beanFactory);
+        this.lifecycleReload = beanFactoryAssistant.getLifecycleReload();
         beanNameGenerator = new AnnotationBeanNameGenerator();
         this.beanFactory = beanFactory;
         try {
@@ -261,10 +263,12 @@ public class SpringBeanReload {
         }
         boolean allowBeanDefinitionOverriding = BeanFactoryProcessor.isAllowBeanDefinitionOverriding(beanFactory);
         long now = System.currentTimeMillis();
+        boolean completed = false;
         ClassLoader origContextClassLoader = null;
         try {
             origContextClassLoader = ClassUtils.overrideThreadContextClassLoader(beanFactory.getBeanClassLoader());
             beanFactoryAssistant.setReload(true);
+            lifecycleReload.begin();
             LOGGER.debug("##### start reloading '{}' with timestamp '{}'", ObjectUtils.identityToString(beanFactory), changeTimeStamps);
             LOGGER.trace("SpringReload:{},  beanFactory:{}", this, beanFactory);
             BeanFactoryProcessor.setAllowBeanDefinitionOverriding(beanFactory, true);
@@ -274,8 +278,10 @@ public class SpringBeanReload {
                 first = false;
             } while (checkHasChange() && printReloadLog());
 
+            completed = true;
             return true;
         } finally {
+            lifecycleReload.end(completed);
             ClassUtils.overrideThreadContextClassLoader(origContextClassLoader);
             beanFactoryAssistant.increaseReloadTimes();
             BeanFactoryProcessor.setAllowBeanDefinitionOverriding(beanFactory, allowBeanDefinitionOverriding);
@@ -294,6 +300,7 @@ public class SpringBeanReload {
         }
 
         filterSpringClasses(context);
+        lifecycleReload.classesChanged(context.classes);
 
         if (first && !context.hasChange(beanFactory)) {
             LOGGER.info("no change, ignore reloading '{}'", ObjectUtils.identityToString(beanFactory));
@@ -489,18 +496,23 @@ public class SpringBeanReload {
     private static final String SCOPED_TARGET_NAME_PREFIX = "scopedTarget.";
 
     private void resetConfigurationBeanDefinition(Set<String> configurationBeansToReload) {
+        List<String> beanNames = new ArrayList<>();
         for (String beanName : beanFactory.getBeanDefinitionNames()) {
+            String factoryBeanName = beanFactory.getBeanDefinition(beanName).getFactoryBeanName();
+            if (factoryBeanName != null && configurationBeansToReload.contains(factoryBeanName)) {
+                LOGGER.debug("the bean '{}' will be recreating because the factory bean '{}' is changed", beanName, factoryBeanName);
+                beanNames.add(beanName);
+            }
+        }
+        // stop the beans all together, before Spring destroys them one by one with their bean definitions
+        lifecycleReload.stop(beanNames);
+        for (String beanName : beanNames) {
             if (!beanFactory.containsBeanDefinition(beanName)) {
                 // already removed, e.g. a scoped proxy
                 continue;
             }
-            BeanDefinition beanDefinition = beanFactory.getBeanDefinition(beanName);
-            String factoryBeanName = beanDefinition.getFactoryBeanName();
-            if (factoryBeanName != null && configurationBeansToReload.contains(factoryBeanName)) {
-                LOGGER.debug("the bean '{}' will be recreating because the factory bean '{}' is changed", beanName, factoryBeanName);
-                beanFactory.removeBeanDefinition(beanName);
-                removeScopedProxyDefinition(beanName);
-            }
+            beanFactory.removeBeanDefinition(beanName);
+            removeScopedProxyDefinition(beanName);
         }
     }
 
@@ -648,6 +660,8 @@ public class SpringBeanReload {
     }
 
     private void destroyBeans(SpringBeanReloadContext context) {
+        // stop the beans before any of them is destroyed, all together in the order of their phases
+        lifecycleReload.stop(context.beansToProcess);
         for (String beanName : new ArrayList<>(context.beansToProcess)) {
             destroyBean(context, beanName);
         }
