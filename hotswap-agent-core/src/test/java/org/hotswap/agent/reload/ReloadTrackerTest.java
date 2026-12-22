@@ -195,6 +195,24 @@ public class ReloadTrackerTest {
     }
 
     @Test
+    public void reasonOfTimeoutIsKeptWhenThereAreTooManyMessages() throws Exception {
+        tracker = new ReloadTracker(0);
+        tracker.agentRedefinitionStarted();
+        for (int i = 0; i < ReloadTracker.MAX_MESSAGES; i++) {
+            tracker.logged(getClass(), Level.RELOAD, "reload {}", null, i);
+        }
+        Thread.sleep(10);
+        assertTrue(tracker.update(tracker.getChangeCount(), false, () -> "commands [Refresh]"));
+
+        ReloadReport report = tracker.getLast();
+        assertEquals(State.TIMED_OUT, report.getState());
+        List<Message> messages = report.getMessages();
+        assertEquals(ReloadTracker.MAX_MESSAGES, messages.size());
+        assertEquals(1, report.getDroppedMessages());
+        assertEquals("Reload not finished after 0 ms, waiting for commands [Refresh]", messages.get(messages.size() - 1).getText());
+    }
+
+    @Test
     public void tooManyErrors() {
         tracker.agentRedefinitionStarted();
         tracker.logged(getClass(), Level.WARNING, "warning", null);

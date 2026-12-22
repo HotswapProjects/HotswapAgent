@@ -185,7 +185,7 @@ public class ReloadTracker implements AgentLogger.Listener {
         synchronized (lock) {
             Reload reload = current;
             if (reload != null) {
-                reload.add(entry);
+                reload.add(entry, level == AgentLogger.Level.ERROR);
             }
         }
     }
@@ -243,7 +243,7 @@ public class ReloadTracker implements AgentLogger.Listener {
                 return false;
             }
             if (note != null) {
-                reload.messages.add(new Message(now, AgentLogger.Level.WARNING.name(), ReloadTracker.class.getName(), note, null));
+                reload.add(new Message(now, AgentLogger.Level.WARNING.name(), ReloadTracker.class.getName(), note, null), true);
             }
             ReloadReport report = reload.report(now, redefinitions, note != null);
             finished.add(report);
@@ -350,15 +350,16 @@ public class ReloadTracker implements AgentLogger.Listener {
         }
 
         /**
-         * Keep the message. If there are too many, an error replaces the oldest less important message and the other
-         * messages are dropped.
+         * Keep the message. If there are too many, an important one replaces the oldest RELOAD or WARNING message and
+         * the others are dropped.
+         *
+         * @param important an error or the reason of the timeout
          */
-        void add(Message message) {
-            boolean error = AgentLogger.Level.ERROR.name().equals(message.getLevel());
-            errorLogged |= error;
+        void add(Message message, boolean important) {
+            errorLogged |= AgentLogger.Level.ERROR.name().equals(message.getLevel());
             if (messages.size() >= MAX_MESSAGES) {
                 droppedMessages++;
-                if (!error || !removeOldest(AgentLogger.Level.RELOAD) && !removeOldest(AgentLogger.Level.WARNING)) {
+                if (!important || !removeOldest(AgentLogger.Level.RELOAD) && !removeOldest(AgentLogger.Level.WARNING)) {
                     return;
                 }
             }

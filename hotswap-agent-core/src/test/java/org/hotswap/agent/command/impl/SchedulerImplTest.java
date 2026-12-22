@@ -167,13 +167,14 @@ public class SchedulerImplTest {
         ReloadTracker tracker = new ReloadTracker();
         scheduler.stop();
         scheduler = new SchedulerImpl(false, tracker);
-        scheduler.run();
         AgentLogger.setListener(tracker);
         try {
             tracker.agentRedefinitionStarted();
             scheduler.scheduleCommand(() -> {
                 throw new IllegalStateException("failing command");
             }, 0);
+            // not before the command is scheduled, the reload would finish without it
+            scheduler.run();
             ReloadReport report = tracker.waitForReload(0, 5000);
 
             assertNotNull("Reload not finished", report);
@@ -190,7 +191,6 @@ public class SchedulerImplTest {
         ReloadTracker tracker = new ReloadTracker();
         scheduler.stop();
         scheduler = new SchedulerImpl(false, tracker);
-        scheduler.run();
         final AtomicInteger executions = new AtomicInteger();
         final CountDownLatch firstStarted = new CountDownLatch(1);
         final CountDownLatch secondStarted = new CountDownLatch(1);
@@ -210,6 +210,8 @@ public class SchedulerImplTest {
 
         tracker.agentRedefinitionStarted();
         scheduler.scheduleCommand(duplicate, 0);
+        // not before the command is scheduled, the reload would finish without it
+        scheduler.run();
         assertTrue("Command not executed", firstStarted.await(5, TimeUnit.SECONDS));
         scheduler.scheduleCommand(duplicate, 0, Scheduler.DuplicateSheduleBehaviour.RUN_DUPLICATE);
         assertTrue("Duplicate not executed", secondStarted.await(5, TimeUnit.SECONDS));
