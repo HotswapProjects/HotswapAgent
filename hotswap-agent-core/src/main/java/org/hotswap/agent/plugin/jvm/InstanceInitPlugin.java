@@ -22,6 +22,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -139,41 +140,38 @@ public class InstanceInitPlugin {
     }
 
     /**
-     * @param fields names of instance fields of the class
+     * @param fields names of new instance fields of the class
      * @return the statements <code>this.field = expression;</code> which initialize the fields in all constructors
      * which do not call another constructor of the class, see {@link InstanceInitializer}. The first assignment of a
-     * field counts, if it runs on every path to the end of the constructor.
+     * field counts, if it runs on every path to the end of the constructor. A statement reading a new field which the
+     * constructor assigned before by a statement left out is left out as well.
      */
     static Initializers initializers(CtClass ctClass, Set<String> fields) throws CannotCompileException {
         MethodInfo first = null;
+        List<ConstructorCode> constructors = new ArrayList<>();
         Map<String, Range> statements = null;
         for (CtConstructor constructor : ctClass.getDeclaredConstructors()) {
             if (!constructor.callsSuper()) {
                 continue;
             }
-            MethodInfo method = constructor.getMethodInfo2();
+            ConstructorCode code = ConstructorCode.scan(ctClass, constructor.getMethodInfo2(), fields);
             Map<String, Range> found = new LinkedHashMap<>();
-            ConstructorCode code = ConstructorCode.scan(ctClass, method, fields);
             if (code != null) {
+                constructors.add(code);
                 try {
-                    Map<String, Integer> firstAssignments = new HashMap<>();
-                    for (Map.Entry<String, List<Integer>> entry : code.assignments.entrySet()) {
-                        firstAssignments.put(entry.getKey(), entry.getValue().get(0));
-                    }
-                    for (Map.Entry<String, Range> entry : InstanceInitializer.find(method, ctClass.getName(), fields,
-                            firstAssignments).entrySet()) {
-                        if (!entry.getValue().isDefault()
-                                && code.alwaysFirst(entry.getKey(), entry.getValue().getStart())) {
-                            found.put(entry.getKey(), entry.getValue());
-                        }
-                    }
+                    code.findInitializers(fields);
                 } catch (BadBytecode e) {
                     LOGGER.debug("Constructor of {} not understood.", e, ctClass.getName());
-                    found.clear();
+                    code.initializers.clear();
+                }
+                for (Map.Entry<String, Range> entry : code.initializers.entrySet()) {
+                    if (!entry.getValue().isDefault()) {
+                        found.put(entry.getKey(), entry.getValue());
+                    }
                 }
             }
             if (statements == null) {
-                first = method;
+                first = constructor.getMethodInfo2();
                 statements = found;
             } else {
                 for (Iterator<Map.Entry<String, Range>> it = statements.entrySet().iterator(); it.hasNext(); ) {
@@ -185,7 +183,39 @@ public class InstanceInitPlugin {
                 }
             }
         }
-        return first != null ? new Initializers(first, statements) : null;
+        if (first == null) {
+            return null;
+        }
+        if (!statements.isEmpty()) {
+            removeReadsOfLeftOut(ctClass, fields, constructors, statements);
+        }
+        return new Initializers(first, statements);
+    }
+
+    /**
+     * Leave out the statements reading a new field which the constructor assigned before by a statement which is left
+     * out, e.g. <code>this.repo = repo; this.helper = new Helper(this.repo);</code>: the helper would get null. Repeat
+     * until no statement is left out, the field of a left out statement is not initialized either.
+     */
+    private static void removeReadsOfLeftOut(CtClass ctClass, Set<String> fields, List<ConstructorCode> constructors,
+                                             Map<String, Range> statements) {
+        boolean removed;
+        do {
+            removed = false;
+            for (Iterator<String> it = statements.keySet().iterator(); it.hasNext(); ) {
+                String field = it.next();
+                for (ConstructorCode code : constructors) {
+                    String read = code.readOfLeftOut(field, fields, statements);
+                    if (read != null) {
+                        LOGGER.debug("Field {}.{} is not initialized, its initializer reads the field {} which is not "
+                                + "initialized.", ctClass.getName(), field, read);
+                        it.remove();
+                        removed = true;
+                        break;
+                    }
+                }
+            }
+        } while (removed);
     }
 
     /**
@@ -197,6 +227,8 @@ public class InstanceInitPlugin {
         // field -> positions of its assignments, in the order of the code
         final Map<String, List<Integer>> assignments = new HashMap<>();
         final List<Integer> returns = new ArrayList<>();
+        // field -> its first assignment if it is an initializer, also of the default value, in the order of the code
+        final Map<String, Range> initializers = new LinkedHashMap<>();
         private ControlFlow flow;
 
         private ConstructorCode(CtClass ctClass, MethodInfo constructor) {
@@ -234,6 +266,55 @@ public class InstanceInitPlugin {
                 return null;
             }
             return result;
+        }
+
+        /**
+         * Find the initializers of the fields, see {@link InstanceInitializer#find}.
+         */
+        void findInitializers(Set<String> fields) throws BadBytecode {
+            Map<String, Integer> firstAssignments = new HashMap<>();
+            for (Map.Entry<String, List<Integer>> entry : assignments.entrySet()) {
+                firstAssignments.put(entry.getKey(), entry.getValue().get(0));
+            }
+            for (Map.Entry<String, Range> entry : InstanceInitializer.find(constructor, ctClass.getName(), fields,
+                    firstAssignments).entrySet()) {
+                if (alwaysFirst(entry.getKey(), entry.getValue().getStart())) {
+                    initializers.put(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+
+        /**
+         * @param field      a field whose initializer is copied
+         * @param statements the initializers copied
+         * @return a new field the initializer of the field reads, which is assigned before in the constructor and not
+         * initialized: its assignment is not copied and does not assign the default value. Null if there is none.
+         */
+        String readOfLeftOut(String field, Set<String> fields, Map<String, Range> statements) {
+            Range statement = initializers.get(field);
+            Set<String> reads;
+            try {
+                reads = InstanceInitializer.reads(constructor, statement, ctClass.getName(), fields);
+            } catch (BadBytecode e) {
+                return field;
+            }
+            for (String read : reads) {
+                int before = 0;
+                for (int pos : assignments.getOrDefault(read, Collections.<Integer>emptyList())) {
+                    if (pos < statement.getStart()) {
+                        before++;
+                    }
+                }
+                if (before == 0) {
+                    // the constructor reads the default value too
+                    continue;
+                }
+                Range first = initializers.get(read);
+                if (before > 1 || first == null || !first.isDefault() && !statements.containsKey(read)) {
+                    return read;
+                }
+            }
+            return null;
         }
 
         /**

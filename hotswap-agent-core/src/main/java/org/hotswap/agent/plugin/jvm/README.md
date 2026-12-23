@@ -130,7 +130,10 @@ The initializer is a statement `this.field = expression;` in the constructor, wh
 * is after the call of the super constructor and the same in all constructors which do not call `this(...)`, which is
   true of a field initializer and of an instance initializer block,
 * uses no local variable or constructor parameter, only `this`, writes no other instance field, assigns the field of
-  `this`, not of another object (`this.peer.field = ...`), has no `try` and no jump leaves it or enters it.
+  `this`, not of another object (`this.peer.field = ...`), has no `try` and no jump leaves it or enters it,
+* does not read a new field which the constructor assigned before and which is not initialized:
+  `this.repo = repo; this.helper = new Helper(this.repo);` leaves both fields `null`, not a helper holding `null`.
+  A field assigned the default value counts as initialized.
 
 When the constructor assigns the field again later, the first assignment counts. The initializers of a superclass run
 before those of its subclass.

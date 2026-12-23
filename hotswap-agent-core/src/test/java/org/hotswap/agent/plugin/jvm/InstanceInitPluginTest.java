@@ -306,6 +306,42 @@ public class InstanceInitPluginTest {
         assertEquals(Arrays.asList("y", "z"), initialized(ctClass(Receivers.class)));
     }
 
+    static class Helper {
+        final Object repo;
+
+        Helper(Object repo) {
+            this.repo = repo;
+        }
+    }
+
+    @SuppressWarnings("unused")
+    static class Dependencies {
+        Object repo;
+        Helper helper;
+        Helper chained;
+        Object cleared = null;
+        Helper fromCleared;
+        // repo is assigned later, the constructor reads null too
+        Helper early = new Helper(this.repo);
+        int a = 1;
+        int b = a + 1;
+
+        Dependencies(Object repo) {
+            this.repo = repo;
+            // repo is not initialized
+            this.helper = new Helper(this.repo);
+            // helper is not initialized
+            this.chained = new Helper(this.helper);
+            // null like in the constructor
+            this.fromCleared = new Helper(this.cleared);
+        }
+    }
+
+    @Test
+    public void readOfFieldNotInitialized() throws Exception {
+        assertEquals(Arrays.asList("early", "a", "b", "fromCleared"), initialized(ctClass(Dependencies.class)));
+    }
+
     @SuppressWarnings("unused")
     static class Loops {
         static int counter;

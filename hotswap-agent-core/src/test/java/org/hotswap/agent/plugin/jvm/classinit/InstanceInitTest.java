@@ -141,6 +141,20 @@ public class InstanceInitTest {
     }
 
     @Test
+    public void readOfFieldNotInitialized() throws Exception {
+        app = new App(null, "class A { static A I = new A(\"repo\"); A(Object repo) {} }",
+                "class H { Object repo; H(Object repo) { this.repo = repo; } }");
+        app.load("A");
+        app.hotswap("class A { static A I = new A(\"repo\"); Object repo; H helper; H other = new H(\"other\");"
+                + " A(Object repo) { this.repo = repo; this.helper = new H(this.repo); } }",
+                "class H { Object repo; H(Object repo) { this.repo = repo; } }");
+        // the parameter is not known, the helper would hold null
+        assertNull(field("repo"));
+        assertNull(field("helper"));
+        assertEquals("other", App.getField(field("other"), "repo"));
+    }
+
+    @Test
     public void changedTypeIsInitialized() throws Exception {
         app = new App(null, "class A { static A I = new A(); int t = 1; }");
         app.load("A");

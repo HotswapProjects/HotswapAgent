@@ -18,8 +18,9 @@
  */
 package org.hotswap.agent.plugin.jvm;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -183,16 +184,16 @@ public final class InstanceInitCommand implements Command {
     }
 
     private static void initialize(Class<?> clazz, Set<Object> instances) {
-        Method method;
+        MethodHandle method;
         try {
-            method = clazz.getDeclaredMethod(InstanceInitPlugin.INIT_METHOD);
-            method.setAccessible(true);
+            method = initMethod(clazz);
         } catch (NoSuchMethodException e) {
             // redefined again meanwhile
             LOGGER.debug("Class {} does not declare " + InstanceInitPlugin.INIT_METHOD
                     + " any more, its new instance fields are not initialized.", clazz.getName());
             return;
-        } catch (RuntimeException e) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            // the other classes are initialized
             LOGGER.error("Unable to access " + InstanceInitPlugin.INIT_METHOD + " of class {}.", e, clazz.getName());
             return;
         }
@@ -200,17 +201,26 @@ public final class InstanceInitCommand implements Command {
         for (Object instance : instances) {
             try {
                 method.invoke(instance);
-            } catch (InvocationTargetException | IllegalAccessException | RuntimeException e) {
-                Throwable cause = e instanceof InvocationTargetException ? e.getCause() : e;
+            } catch (Throwable e) {
                 if (failed++ == 0) {
-                    LOGGER.error("Initializing new fields of an instance of class {} failed.", cause, clazz.getName());
+                    LOGGER.error("Initializing new fields of an instance of class {} failed.", e, clazz.getName());
                 } else {
-                    LOGGER.debug("Initializing new fields of an instance of class {} failed.", cause, clazz.getName());
+                    LOGGER.debug("Initializing new fields of an instance of class {} failed.", e, clazz.getName());
                 }
             }
         }
         LOGGER.debug("New fields of {} instances of class {} initialized, {} failed.", instances.size(),
                 clazz.getName(), failed);
+    }
+
+    /**
+     * Find the method by a lookup in the class, which resolves the types of this method only. {@link
+     * Class#getDeclaredMethod} resolves the types of all methods of the class and fails if one of them is missing, e.g.
+     * an optional dependency.
+     */
+    private static MethodHandle initMethod(Class<?> clazz) throws ReflectiveOperationException {
+        MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(clazz, MethodHandles.lookup());
+        return lookup.findSpecial(clazz, InstanceInitPlugin.INIT_METHOD, MethodType.methodType(void.class), clazz);
     }
 
     private static int depth(Class<?> clazz) {

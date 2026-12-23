@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -148,6 +149,33 @@ public final class InstanceInitializer {
             }
         }
         return initializers;
+    }
+
+    /**
+     * @param statement a statement of the constructor, as found by {@link #find}
+     * @param fields    instance fields of the class
+     * @return the fields of the class the statement reads (<code>getfield</code>)
+     */
+    public static Set<String> reads(MethodInfo constructor, Range statement, String className, Set<String> fields)
+            throws BadBytecode {
+        Set<String> reads = new HashSet<>();
+        ConstPool cp = constructor.getConstPool();
+        CodeIterator it = constructor.getCodeAttribute().iterator();
+        it.move(statement.start);
+        while (it.hasNext()) {
+            int pc = it.next();
+            if (pc >= statement.end) {
+                break;
+            }
+            if (it.byteAt(pc) == Opcode.GETFIELD) {
+                int index = it.u16bitAt(pc + 1);
+                String name = cp.getFieldrefName(index);
+                if (fields.contains(name) && cp.getFieldrefClassName(index).equals(className)) {
+                    reads.add(name);
+                }
+            }
+        }
+        return reads;
     }
 
     /**
