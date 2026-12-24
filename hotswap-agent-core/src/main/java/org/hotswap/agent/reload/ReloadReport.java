@@ -204,7 +204,7 @@ public class ReloadReport {
     }
 
     /**
-     * What ClassInitPlugin did with the static fields of a class whose static initializer changed.
+     * What ClassInitPlugin did with the static fields during a reload.
      */
     public static class StaticFields {
         private final String mode;

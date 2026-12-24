@@ -28,7 +28,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import org.hotswap.agent.command.Command;
+import org.hotswap.agent.command.Scheduler;
+import org.hotswap.agent.command.impl.SchedulerImpl;
 import org.hotswap.agent.logging.AgentLogger.Level;
 import org.hotswap.agent.reload.ReloadReport.ClassReport;
 import org.hotswap.agent.reload.ReloadReport.ClassReport.Source;
@@ -39,7 +45,14 @@ import org.junit.Test;
 
 public class ReloadTrackerTest {
 
-    private ReloadTracker tracker = new ReloadTracker();
+    // Advance the clock only when a test needs to trigger a timeout.
+    private volatile long time = 1;
+    private final ReloadTracker tracker = new ReloadTracker(0) {
+        @Override
+        long now() {
+            return time;
+        }
+    };
 
     private static class Sample {
     }
@@ -98,6 +111,22 @@ public class ReloadTrackerTest {
     }
 
     @Test
+    public void nestedAgentRedefinitionKeepsTheOuterResult() {
+        tracker.agentRedefinitionStarted();
+        tracker.redefining(Sample.class.getClassLoader(), Sample.class);
+        tracker.agentRedefinitionStarted();
+        tracker.agentRedefinitionFinished(Collections.singletonList(String.class), null);
+        tracker.agentRedefinitionFinished(Collections.singletonList(Sample.class), new LinkageError("outer"));
+
+        assertTrue(tracker.update(tracker.getChangeCount(), true, () -> "nothing"));
+        ReloadReport report = tracker.getLast();
+        assertEquals(State.FINISHED_WITH_ERRORS, report.getState());
+        assertEquals(2, report.getClasses().size());
+        assertEquals(Status.REJECTED, report.getClasses().get(0).getStatus());
+        assertEquals(Status.REDEFINED, report.getClasses().get(1).getStatus());
+    }
+
+    @Test
     public void rejectedRedefinition() {
         reload(Sample.class, new UnsupportedOperationException("class redefinition failed"));
         ReloadReport report = tracker.getLast();
@@ -133,10 +162,9 @@ public class ReloadTrackerTest {
 
     @Test
     public void reloadTakingTooLongIsTimedOut() throws Exception {
-        tracker = new ReloadTracker(0);
         tracker.agentRedefinitionStarted();
         tracker.logged(getClass(), Level.ERROR, "error", null);
-        Thread.sleep(10);
+        time++;
         assertTrue(tracker.update(tracker.getChangeCount(), false, () -> "commands [Refresh]"));
         ReloadReport report = tracker.getLast();
         assertEquals(State.TIMED_OUT, report.getState());
@@ -144,6 +172,121 @@ public class ReloadTrackerTest {
         Message message = report.getMessages().get(1);
         assertEquals("WARNING", message.getLevel());
         assertEquals("Reload not finished after 0 ms, waiting for commands [Refresh]", message.getText());
+    }
+
+    @Test
+    public void schedulerDoesNotCallApplicationClassLoader() {
+        ClassLoader loader = new ClassLoader() {
+            @Override
+            public Class<?> loadClass(String name) {
+                throw new AssertionError("Scheduler tried to load " + name);
+            }
+        };
+        tracker.redefining(loader, Sample.class);
+        time++;
+        assertTrue(tracker.update(tracker.getChangeCount(), false, () -> "the redefinition"));
+        assertEquals(State.TIMED_OUT, tracker.getLast().getState());
+    }
+
+    @Test
+    public void timedOutExecutionDoesNotHoldUpTheNextReload() throws Exception {
+        Scheduler scheduler = new SchedulerImpl(false, tracker);
+        CountDownLatch first = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch second = new CountDownLatch(1);
+        AtomicInteger executions = new AtomicInteger();
+        Command command = () -> {
+            if (executions.incrementAndGet() == 1) {
+                first.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            } else {
+                second.countDown();
+            }
+        };
+        try {
+            tracker.agentRedefinitionStarted();
+            scheduler.scheduleCommand(command, 0);
+            tracker.agentRedefinitionFinished(Collections.singletonList(Sample.class), null);
+            scheduler.run();
+            assertTrue(first.await(5, TimeUnit.SECONDS));
+            time++;
+            assertEquals(State.TIMED_OUT, tracker.waitForReload(0, 5000).getState());
+
+            scheduler.onRedefinitionStepStarted();
+            tracker.agentRedefinitionStarted();
+            scheduler.scheduleCommand(command, 0, Scheduler.DuplicateSheduleBehaviour.RUN_DUPLICATE);
+            tracker.agentRedefinitionFinished(Collections.singletonList(Sample.class), null);
+            scheduler.onRedefinitionStepFinished();
+            assertTrue(second.await(5, TimeUnit.SECONDS));
+            assertEquals(State.FINISHED, tracker.waitForReload(1, 5000).getState());
+        } finally {
+            release.countDown();
+            scheduler.stop();
+        }
+    }
+
+    @Test
+    public void lateAgentResultUpdatesTheTimedOutReport() throws Exception {
+        tracker.agentRedefinitionStarted();
+        tracker.redefining(Sample.class.getClassLoader(), Sample.class);
+        time++;
+        assertTrue(tracker.update(tracker.getChangeCount(), false, () -> "the redefinition"));
+        ReloadReport original = tracker.getLast();
+        assertEquals(State.TIMED_OUT, original.getState());
+
+        tracker.agentRedefinitionFinished(Collections.<Class<?>>singletonList(Sample.class),
+                new UnsupportedOperationException("rejected"));
+        assertFalse(tracker.isReloading());
+        assertEquals(1, tracker.getReloads(0).size());
+        ReloadReport updated = tracker.waitForReload(0, 0);
+        assertEquals(Status.UNKNOWN, original.getClasses().get(0).getStatus());
+        assertEquals(original.getId(), updated.getId());
+        assertEquals(original.getEndTime(), updated.getEndTime());
+        assertEquals(State.TIMED_OUT, updated.getState());
+        assertEquals(original.getMessages(), updated.getMessages());
+        ClassReport sample = updated.getClasses().get(0);
+        assertEquals(Source.AGENT, sample.getSource());
+        assertEquals(Status.REJECTED, sample.getStatus());
+        assertEquals("java.lang.UnsupportedOperationException: rejected", sample.getError());
+    }
+
+    @Test
+    public void lateAgentResultDoesNotChangeTheNextReload() throws Exception {
+        tracker.agentRedefinitionStarted();
+        time++;
+        assertTrue(tracker.update(tracker.getChangeCount(), false, () -> "the redefinition"));
+        // A debugger starts another reload while the agent is still waiting for the JVM.
+        Thread debugger = new Thread(() -> tracker.redefining(null, String.class));
+        debugger.start();
+        debugger.join();
+        tracker.agentRedefinitionFinished(Collections.singletonList(Sample.class), null);
+
+        assertEquals(Status.REDEFINED, tracker.getLast().getClasses().get(0).getStatus());
+        ReloadReport current = tracker.getCurrent();
+        assertEquals(2, current.getId());
+        assertEquals(1, current.getClasses().size());
+        assertEquals(String.class.getName(), current.getClasses().get(0).getClassName());
+    }
+
+    @Test
+    public void loggedMessageCannotMoveToAnotherReloadDuringFormatting() {
+        tracker.agentRedefinitionStarted();
+        tracker.logged(getClass(), Level.ERROR, "Failed {}", null, new Object() {
+            @Override
+            public String toString() {
+                assertTrue(tracker.update(tracker.getChangeCount(), true, () -> "nothing"));
+                tracker.agentRedefinitionStarted();
+                return "in the first reload";
+            }
+        });
+        assertTrue(tracker.update(tracker.getChangeCount(), true, () -> "nothing"));
+        assertEquals(2, tracker.getLast().getId());
+        assertEquals(State.FINISHED, tracker.getLast().getState());
+        assertTrue(tracker.getLast().getMessages().isEmpty());
     }
 
     @Test
@@ -196,12 +339,11 @@ public class ReloadTrackerTest {
 
     @Test
     public void reasonOfTimeoutIsKeptWhenThereAreTooManyMessages() throws Exception {
-        tracker = new ReloadTracker(0);
         tracker.agentRedefinitionStarted();
         for (int i = 0; i < ReloadTracker.MAX_MESSAGES; i++) {
             tracker.logged(getClass(), Level.RELOAD, "reload {}", null, i);
         }
-        Thread.sleep(10);
+        time++;
         assertTrue(tracker.update(tracker.getChangeCount(), false, () -> "commands [Refresh]"));
 
         ReloadReport report = tracker.getLast();
@@ -210,6 +352,22 @@ public class ReloadTrackerTest {
         assertEquals(ReloadTracker.MAX_MESSAGES, messages.size());
         assertEquals(1, report.getDroppedMessages());
         assertEquals("Reload not finished after 0 ms, waiting for commands [Refresh]", messages.get(messages.size() - 1).getText());
+    }
+
+    @Test
+    public void timeoutReasonReplacesTheOldestErrorWhenOnlyErrorsAreLeft() {
+        tracker.agentRedefinitionStarted();
+        for (int i = 0; i < ReloadTracker.MAX_MESSAGES; i++) {
+            tracker.logged(getClass(), Level.ERROR, "error {}", null, i);
+        }
+        time++;
+        assertTrue(tracker.update(tracker.getChangeCount(), false, () -> "the redefinition"));
+        ReloadReport report = tracker.getLast();
+        List<Message> messages = report.getMessages();
+        assertEquals(ReloadTracker.MAX_MESSAGES, messages.size());
+        assertEquals(1, report.getDroppedMessages());
+        assertEquals("error 1", messages.get(0).getText());
+        assertTrue(messages.get(messages.size() - 1).getText().endsWith("waiting for the redefinition"));
     }
 
     @Test

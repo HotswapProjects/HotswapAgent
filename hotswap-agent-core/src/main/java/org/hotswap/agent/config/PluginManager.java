@@ -341,13 +341,13 @@ public class PluginManager {
                 definitions[i++] = new ClassDefinition(entry.getKey(), entry.getValue());
             }
             try {
-                LOGGER.reload("Reloading classes {} (autoHotswap)", Arrays.toString(classNames));
                 synchronized (hotswapLock) {
                     scheduler.onRedefinitionStepStarted();
                     reloadTracker.agentRedefinitionStarted();
                     hotswapTransformer.getStaticInitializers().agentRedefinitionStarted();
                     Throwable error = null;
                     try {
+                        LOGGER.reload("Reloading classes {} (autoHotswap)", Arrays.toString(classNames));
                         instrumentation.redefineClasses(definitions);
                         redefined = true;
                     } catch (Throwable t) {

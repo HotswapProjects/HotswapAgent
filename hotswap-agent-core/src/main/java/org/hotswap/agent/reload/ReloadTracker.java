@@ -18,16 +18,17 @@
  */
 package org.hotswap.agent.reload;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
+import java.util.Deque;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.ListIterator;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import org.hotswap.agent.logging.AgentLogger;
@@ -71,8 +72,11 @@ public class ReloadTracker implements AgentLogger.Listener {
     // guarded by lock
     private long lastId;
 
-    // number of redefinitions and scheduled commands recorded
-    private final AtomicInteger changes = new AtomicInteger();
+    // Incremented under lock, read by the scheduler before it checks the queue.
+    private volatile int changes;
+
+    // Each nested hotswap must report to the reload it started in, even after a timeout.
+    private final ThreadLocal<Deque<Reload>> agentReloads = new ThreadLocal<>();
 
     private final long maxDuration;
 
@@ -92,58 +96,104 @@ public class ReloadTracker implements AgentLogger.Listener {
     }
 
     /**
+     * @return the id of the active reload, or zero when idle
+     */
+    public long getCurrentId() {
+        Reload reload = current;
+        return reload == null ? 0 : reload.id;
+    }
+
+    /**
      * The JVM passes a class being redefined to the transformer.
      */
     public void redefining(ClassLoader classLoader, Class<?> clazz) {
         int redefinitions = RedefinitionCounter.get(clazz);
         long now = now();
         synchronized (lock) {
+            Deque<Reload> stack = agentReloads.get();
+            Reload agent = stack == null ? null : stack.peek();
+            if (agent != null && agent != current) {
+                // Already timed out. The agent will supply the classes and their result when it returns.
+                return;
+            }
             Reload reload = open(now);
             Entry entry = reload.entry(classLoader, clazz);
             entry.redefinitions = redefinitions;
-            entry.source = Source.EXTERNAL;
-            entry.agentResult = null;
+            entry.source = agent == null ? Source.EXTERNAL : Source.AGENT;
+            entry.status = Status.UNKNOWN;
             entry.error = null;
             reload.lastRedefinition = now;
-            changes.incrementAndGet();
+            changes++;
         }
     }
 
     /**
-     * HotswapAgent is about to redefine classes, a reload starts even if the JVM rejects them before it transforms them.
+     * HotswapAgent is about to redefine classes. A reload starts even if the JVM rejects them before transformation.
+     * The same thread must call {@link #agentRedefinitionFinished} in a finally block.
      */
     public void agentRedefinitionStarted() {
         synchronized (lock) {
-            open(now());
-            changes.incrementAndGet();
+            Deque<Reload> stack = agentReloads.get();
+            if (stack == null) {
+                stack = new ArrayDeque<>(1);
+                agentReloads.set(stack);
+            }
+            stack.push(open(now()));
+            changes++;
         }
     }
 
     /**
-     * HotswapAgent redefined the classes, or the JVM rejected them.
+     * HotswapAgent redefined the classes, or the JVM rejected them. If the reload timed out, replace its snapshot
+     * in the history, keeping its id, timeout and end time. Reports already returned to callers stay immutable.
      *
      * @param error null if the classes were redefined
      */
     public void agentRedefinitionFinished(Collection<Class<?>> classes, Throwable error) {
-        long now = now();
+        Deque<Reload> stack = agentReloads.get();
+        if (stack == null) {
+            return;
+        }
+        Reload reload = stack.pop();
+        if (stack.isEmpty()) {
+            agentReloads.remove();
+        }
+        String failure = error == null ? null : error.toString();
         synchronized (lock) {
-            Reload reload = open(now);
             for (Class<?> clazz : classes) {
                 Entry entry = reload.entry(clazz.getClassLoader(), clazz);
                 entry.source = Source.AGENT;
-                entry.agentResult = error == null;
-                entry.error = error != null ? error.toString() : null;
+                entry.status = error == null ? Status.REDEFINED : Status.REJECTED;
+                entry.error = failure;
             }
-            reload.lastRedefinition = now;
-            changes.incrementAndGet();
+            if (reload == current) {
+                reload.lastRedefinition = now();
+                changes++;
+            } else {
+                for (ListIterator<ReloadReport> it = finished.listIterator(); it.hasNext(); ) {
+                    ReloadReport report = it.next();
+                    if (report.getId() == reload.id) {
+                        it.set(reload.report(report.getEndTime(), true));
+                        break;
+                    }
+                }
+            }
         }
     }
 
     /**
-     * The scheduler got a command during the reload, the reload waits for it.
+     * Register a command atomically with respect to finishing the reload.
+     *
+     * @return the id of the reload waiting for this command, or zero if none
      */
-    public void commandScheduled() {
-        changes.incrementAndGet();
+    public long commandScheduled() {
+        synchronized (lock) {
+            if (current == null) {
+                return 0;
+            }
+            changes++;
+            return current.id;
+        }
     }
 
     /**
@@ -151,7 +201,7 @@ public class ReloadTracker implements AgentLogger.Listener {
      * scheduler before it checks whether it is idle
      */
     public int getChangeCount() {
-        return changes.get();
+        return changes;
     }
 
     /**
@@ -176,16 +226,16 @@ public class ReloadTracker implements AgentLogger.Listener {
 
     @Override
     public void logged(Class<?> clazz, AgentLogger.Level level, String message, Throwable throwable, Object... args) {
-        if (current == null || (level != AgentLogger.Level.ERROR && level != AgentLogger.Level.WARNING
+        Reload reload = current;
+        if (reload == null || (level != AgentLogger.Level.ERROR && level != AgentLogger.Level.WARNING
                 && level != AgentLogger.Level.RELOAD)) {
             return;
         }
         Message entry = new Message(now(), level.name(), clazz.getName(), AgentLoggerHandler.formatMessage(message, args),
                 throwable != null ? throwable.toString() : null);
         synchronized (lock) {
-            Reload reload = current;
-            if (reload != null) {
-                reload.add(entry, level == AgentLogger.Level.ERROR);
+            if (current == reload) {
+                reload.add(entry, false);
             }
         }
     }
@@ -209,43 +259,33 @@ public class ReloadTracker implements AgentLogger.Listener {
         if (!idle && !overdue) {
             return false;
         }
-        // the classes redefined by someone else, with their count when the JVM transformed them
-        Map<Entry, Integer> transformed = new HashMap<>();
-        long lastRedefinition;
-        synchronized (lock) {
-            for (Entry entry : reload.entries.values()) {
-                if (entry.agentResult == null && entry.redefinitions != RedefinitionCounter.UNKNOWN) {
-                    transformed.put(entry, entry.redefinitions);
-                }
-            }
-            lastRedefinition = reload.lastRedefinition;
-        }
-        // outside of the lock, a class loader may be locked by a thread which logs
-        Map<Entry, Integer> redefinitions = new HashMap<>();
-        boolean settled = true;
-        for (Map.Entry<Entry, Integer> entry : transformed.entrySet()) {
-            int count = RedefinitionCounter.get(entry.getKey().currentClass());
-            redefinitions.put(entry.getKey(), count);
-            if (count <= entry.getValue()) {
-                settled = false;
-            }
-        }
-        if (!settled && now - lastRedefinition <= EXTERNAL_REDEFINITION_TIMEOUT && !overdue) {
-            return false;
-        }
+        // Formatting a command can run application code. Keep it outside the tracker lock.
         String note = overdue && !idle ? "Reload not finished after " + maxDuration + " ms, waiting for " + waitingFor.get() : null;
         synchronized (lock) {
             if (current != reload) {
                 return true;
             }
-            if (changes.get() != changeCount && !overdue) {
+            if (changes != changeCount && !overdue) {
                 // redefined again or a command scheduled meanwhile
                 return false;
+            }
+            // The transformer already read the counter on this Class. Never call an application class loader
+            // from the scheduler, even when checking whether a debugger redefinition succeeded.
+            boolean waitForJvm = !overdue && now - reload.lastRedefinition <= EXTERNAL_REDEFINITION_TIMEOUT;
+            for (Entry entry : reload.entries.values()) {
+                if (entry.source == Source.EXTERNAL && entry.redefinitions != RedefinitionCounter.UNKNOWN) {
+                    int count = RedefinitionCounter.get(entry.clazz);
+                    if (count <= entry.redefinitions && waitForJvm) {
+                        return false;
+                    }
+                    entry.status = count == RedefinitionCounter.UNKNOWN ? Status.UNKNOWN
+                            : count > entry.redefinitions ? Status.REDEFINED : Status.REJECTED;
+                }
             }
             if (note != null) {
                 reload.add(new Message(now, AgentLogger.Level.WARNING.name(), ReloadTracker.class.getName(), note, null), true);
             }
-            ReloadReport report = reload.report(now, redefinitions, note != null);
+            ReloadReport report = reload.report(now, note != null);
             finished.add(report);
             if (finished.size() > HISTORY) {
                 finished.removeFirst();
@@ -261,7 +301,7 @@ public class ReloadTracker implements AgentLogger.Listener {
      */
     public ReloadReport getCurrent() {
         synchronized (lock) {
-            return current != null ? current.report(0, null, false) : null;
+            return current != null ? current.report(0, false) : null;
         }
     }
 
@@ -291,6 +331,8 @@ public class ReloadTracker implements AgentLogger.Listener {
 
     /**
      * Wait until a reload whose id is greater than sinceId has finished.
+     * A late agent result can update a timed-out report in the history without advancing its id.
+     * Read {@link #getReloads(long)} again to see it. Plugin results after the timeout are excluded.
      *
      * @return the oldest such reload kept in memory or null after the timeout
      */
@@ -350,17 +392,21 @@ public class ReloadTracker implements AgentLogger.Listener {
         }
 
         /**
-         * Keep the message. If there are too many, an important one replaces the oldest RELOAD or WARNING message and
-         * the others are dropped.
-         *
-         * @param important an error or the reason of the timeout
+         * Errors displace lower priority messages. Only the timeout reason may displace an error.
          */
-        void add(Message message, boolean important) {
-            errorLogged |= AgentLogger.Level.ERROR.name().equals(message.getLevel());
+        void add(Message message, boolean timeoutReason) {
+            boolean error = AgentLogger.Level.ERROR.name().equals(message.getLevel());
+            errorLogged |= error;
             if (messages.size() >= MAX_MESSAGES) {
                 droppedMessages++;
-                if (!important || !removeOldest(AgentLogger.Level.RELOAD) && !removeOldest(AgentLogger.Level.WARNING)) {
+                if (!error && !timeoutReason) {
                     return;
+                }
+                if (!removeOldest(AgentLogger.Level.RELOAD) && !removeOldest(AgentLogger.Level.WARNING)) {
+                    if (!timeoutReason) {
+                        return;
+                    }
+                    messages.remove(0);
                 }
             }
             messages.add(message);
@@ -377,24 +423,14 @@ public class ReloadTracker implements AgentLogger.Listener {
         }
 
         /**
-         * @param endTime       0 while in progress
-         * @param redefinitions the redefinition counts read at the end
-         * @param timedOut      something was still running at the end
+         * @param endTime  0 while in progress
+         * @param timedOut something was still running at the end
          */
-        ReloadReport report(long endTime, Map<Entry, Integer> redefinitions, boolean timedOut) {
+        ReloadReport report(long endTime, boolean timedOut) {
             List<ClassReport> classes = new ArrayList<>();
             boolean errors = errorLogged;
             for (Entry entry : entries.values()) {
-                Status status;
-                if (entry.agentResult != null) {
-                    status = entry.agentResult ? Status.REDEFINED : Status.REJECTED;
-                } else if (redefinitions != null && redefinitions.containsKey(entry)) {
-                    int count = redefinitions.get(entry);
-                    status = count == RedefinitionCounter.UNKNOWN ? Status.UNKNOWN
-                            : count > entry.redefinitions ? Status.REDEFINED : Status.REJECTED;
-                } else {
-                    status = Status.UNKNOWN;
-                }
+                Status status = endTime == 0 && entry.source == Source.EXTERNAL ? Status.UNKNOWN : entry.status;
                 errors |= status == Status.REJECTED;
                 classes.add(new ClassReport(entry.className, entry.classLoaderName, entry.source, status, entry.error,
                         entry.staticFields));
@@ -407,38 +443,21 @@ public class ReloadTracker implements AgentLogger.Listener {
     }
 
     private static class Entry {
-        final ClassLoader classLoader;
         final Class<?> clazz;
         final String className;
         final String classLoaderName;
         Source source = Source.EXTERNAL;
         // the count when the JVM transformed the class the last time
         int redefinitions = RedefinitionCounter.UNKNOWN;
-        // null unless HotswapAgent redefined the class
-        Boolean agentResult;
+        Status status = Status.UNKNOWN;
         String error;
         StaticFields staticFields;
 
         Entry(ClassLoader classLoader, Class<?> clazz) {
-            this.classLoader = classLoader;
             this.clazz = clazz;
             this.className = clazz.getName();
             this.classLoaderName = classLoader == null ? "bootstrap"
                     : classLoader.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(classLoader));
-        }
-
-        /**
-         * @return the class as its loader returns it now, like ClassInitPlugin reads the redefinition count
-         */
-        Class<?> currentClass() {
-            if (classLoader != null) {
-                try {
-                    return classLoader.loadClass(className);
-                } catch (Exception | LinkageError e) {
-                    // e.g. the loader of a stopped web application, use the class given
-                }
-            }
-            return clazz;
         }
     }
 

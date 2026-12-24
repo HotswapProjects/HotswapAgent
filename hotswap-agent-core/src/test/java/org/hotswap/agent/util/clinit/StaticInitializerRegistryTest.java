@@ -121,6 +121,23 @@ public class StaticInitializerRegistryTest {
         }
     }
 
+    @Test
+    public void nestedAgentRedefinitionsHaveSeparateResults() throws Exception {
+        try (URLClassLoader classLoader = classLoader()) {
+            Class<?> clazz = classLoader.loadClass(V1_NAME);
+            registry.agentRedefinitionStarted();
+            Change outer = redefining(clazz, V1.class);
+            registry.agentRedefinitionStarted();
+            Change inner = redefining(clazz, V2.class);
+            registry.agentRedefinitionFinished(true);
+            registry.agentRedefinitionFinished(false);
+
+            assertEquals(Boolean.TRUE, inner.waitForResult());
+            assertEquals(Boolean.FALSE, outer.waitForResult());
+            assertNull(redefining(clazz, V1.class).waitForResult());
+        }
+    }
+
     private Change redefining(Class<?> clazz, Class<?> version) throws Exception {
         registry.redefining(clazz, bytes(version));
         return registry.getLastChange(clazz);

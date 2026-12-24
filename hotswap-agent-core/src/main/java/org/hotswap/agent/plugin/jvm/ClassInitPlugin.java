@@ -216,8 +216,8 @@ public class ClassInitPlugin {
             }
         );
 
-        Report report = changed ? report(className, mode, difference, reinitialized,
-                code != null && !all ? staleFields(code, reinitialized, originalClass) : Collections.<String>emptySet()) : null;
+        Report report = report(className, mode, difference, reinitialized,
+                changed && code != null && !all ? staleFields(code, reinitialized, originalClass) : Collections.<String>emptySet());
 
         if (reinitializeStatics[0] || changed) {
             schedule(new InitCommand(classLoader, originalClass, mode, reinitializeStatics[0], change, report));
@@ -291,7 +291,10 @@ public class ClassInitPlugin {
                 } else {
                     registry.applied(classLoader, className, change);
                     if (report != null) {
-                        LOGGER.reload(report.toString());
+                        // In "all" mode an unchanged initializer runs too. Report its effects without logging a change.
+                        if (change.isChanged()) {
+                            LOGGER.reload(report.toString());
+                        }
                         PluginManager.getInstance().getReloadTracker().staticFields(classLoader, className,
                                 report.mode.name().toLowerCase(Locale.ENGLISH), report.reinitialized, report.notReinitialized,
                                 report.stale);
@@ -534,7 +537,7 @@ public class ClassInitPlugin {
     }
 
     /**
-     * What happened to the static fields of a class whose static initializer changed.
+     * What happened to the static fields during a reload.
      */
     private static class Report {
         private final String className;
