@@ -20,6 +20,7 @@ package org.hotswap.agent.plugin.proxy.test.methods;
 
 import static org.hotswap.agent.plugin.proxy.test.util.HotSwapTestHelper.__toVersion__;
 import static org.hotswap.agent.plugin.proxy.test.util.HotSwapTestHelper.__toVersion__Delayed_JavaProxy;
+import static org.hotswap.agent.plugin.proxy.test.util.HotSwapTestHelper.__version__;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 
@@ -35,6 +36,7 @@ import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.util.HaClassFileTransformer;
 import org.hotswap.agent.util.HotswapTransformer;
 
+import org.junit.Before;
 import org.junit.Test;
 
 /**
@@ -84,10 +86,18 @@ public class ProxyRedefinedTwiceTest {
         void same() throws TimeoutException;
     }
 
+    @Before
+    public void resetInterfaces() {
+        if (__version__() == 0) {
+            // a previous run leaves the class file of A in version 2
+            __toVersion__(0);
+        } else {
+            assertFalse("Timed out reloading the previous test's proxy", __toVersion__Delayed_JavaProxy(0));
+        }
+    }
+
     @Test
     public void methodAddedAfterRedefinitionWithoutChange() throws Exception {
-        // a previous run leaves the class file of A in version 2
-        __toVersion__(0);
         A a = (A) Proxy.newProxyInstance(getClass().getClassLoader(), new Class[] {A.class}, new Handler());
         assertEquals("first", a.first());
 
@@ -106,7 +116,6 @@ public class ProxyRedefinedTwiceTest {
      */
     @Test
     public void proxyReloadedByThePluginIsNotReloadedAgain() throws Exception {
-        __toVersion__(0);
         final Class<?> proxyClass = Proxy.getProxyClass(getClass().getClassLoader(), B.class, C.class);
         final AtomicInteger redefinitions = new AtomicInteger();
         HaClassFileTransformer counter = new HaClassFileTransformer() {
