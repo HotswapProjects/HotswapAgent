@@ -117,6 +117,8 @@ public class ReloadReportTest {
         ClassReport classA = classA(report);
         assertEquals(Source.AGENT, classA.getSource());
         assertEquals(Status.REDEFINED, classA.getStatus());
+        assertTrue(report.getMessages().stream().anyMatch(message ->
+                "Reloading classes [A] (autoHotswap)".equals(message.getText())));
         assertNull(classA.getError());
         ReloadReport.StaticFields staticFields = classA.getStaticFields();
         assertEquals("changed", staticFields.getMode());
@@ -125,6 +127,21 @@ public class ReloadReportTest {
         assertEquals(Arrays.asList("s"), staticFields.getInitializedFromPreviousValues());
         assertEquals(Arrays.asList("RELOAD Static initializer of class A changed, fields reinitialized: [CODES],"
                 + " fields initialized from the previous values: [s]."), classInitMessages(report));
+    }
+
+    @Test
+    public void allReportsFieldsEvenWhenOnlyAMethodChanges() throws Exception {
+        start("all", "class A { static int i = 1; int value() { return 1; } }");
+        app.set("A", "i", 42);
+        app.hotswap("class A { static int i = 1; int value() { return 2; } }");
+
+        ReloadReport report = report();
+        assertEquals(1, app.get("A", "i"));
+        assertTrue(classInitMessages(report).isEmpty());
+        ReloadReport.StaticFields fields = classA(report).getStaticFields();
+        assertNotNull(fields);
+        assertEquals("all", fields.getMode());
+        assertEquals(Collections.singletonList("i"), fields.getReinitialized());
     }
 
     @Test

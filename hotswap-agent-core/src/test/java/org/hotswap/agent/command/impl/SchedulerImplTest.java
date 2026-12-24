@@ -34,6 +34,7 @@ import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static junit.framework.TestCase.assertTrue;
 import static org.junit.Assert.assertEquals;
@@ -160,6 +161,32 @@ public class SchedulerImplTest {
 
         release.countDown();
         assertNotNull("Reload not finished after the command", tracker.waitForReload(0, 5000));
+    }
+
+    @Test
+    public void commandScheduledJustAfterReloadFinishesBelongsToTheNextReload() throws Exception {
+        scheduler.stop();
+        CountDownLatch executed = new CountDownLatch(1);
+        ReloadTracker tracker = new ReloadTracker() {
+            @Override
+            public boolean update(int changeCount, boolean idle, Supplier<String> waitingFor) {
+                boolean finished = super.update(changeCount, idle, waitingFor);
+                if (finished && getLast().getId() == 1) {
+                    // Between finishing the first report and returning to the scheduler.
+                    agentRedefinitionStarted();
+                    scheduler.scheduleCommandOnClassesRedefinedOrTimeout(executed::countDown, 60000);
+                }
+                return finished;
+            }
+        };
+        scheduler = new SchedulerImpl(true, tracker);
+        tracker.agentRedefinitionStarted();
+        scheduler.run();
+        assertNotNull(tracker.waitForReload(0, 5000));
+        assertNull("Second reload finished with a queued command", tracker.waitForReload(1, 500));
+        scheduler.onClassesRedefined();
+        assertTrue(executed.await(5, TimeUnit.SECONDS));
+        assertNotNull(tracker.waitForReload(1, 5000));
     }
 
     @Test
