@@ -96,7 +96,11 @@ public class ClassPathBeanDefinitionScannerAgentTest {
 
             return new BeanWrapperImpl(context.getBean(Class.forName(className))).getPropertyValue("name");
         } finally {
-            classFile.delete();
+            try {
+                BaseTestUtil.waitForReloadQueueEmpty();
+            } finally {
+                Files.deleteIfExists(classFile.toPath());
+            }
         }
     }
 }
