@@ -23,6 +23,7 @@ import org.hotswap.agent.command.Command;
 import org.hotswap.agent.command.MergeableCommand;
 import org.hotswap.agent.command.Scheduler;
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.reload.ReloadTracker;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -43,12 +44,23 @@ public class SchedulerImpl implements Scheduler {
     //        must be executed in order. There is an issue related to this problem
     //        https://github.com/HotswapProjects/HotswapAgent/issues/39  which requires concurrent using
     final Map<Command, ScheduleCommandConfig> scheduledCommands = new ConcurrentHashMap<>();
-    final Set<Command> runningCommands = Collections.synchronizedSet(new HashSet<>());
+    // the number of running executions of each command, more than one with RUN_DUPLICATE
+    final Map<Command, Integer> runningCommands = new ConcurrentHashMap<>();
 
     final boolean isOnClsRedefinedSupported;
 
     // a redefinition, the end of which the JVM does not report, is supposed to be finished after this time
     private static final int REDEFINITION_TIMEOUT = 10000;
+
+    // a reload is finished when no redefinition step ran for this time, the steps of one redefinition follow each other
+    private static final int RELOAD_QUIET_TIME = 200;
+
+    // null if the reloads are not tracked
+    private final ReloadTracker reloadTracker;
+
+    // Track individual submissions: equal commands can run concurrently in different reloads.
+    // The scheduler adds entries under scheduledCommands, executor threads remove them on completion.
+    private final Map<ScheduleCommandConfig, Command> reloadCommands = new ConcurrentHashMap<>();
 
     private boolean threadStartFailed;
 
@@ -61,7 +73,12 @@ public class SchedulerImpl implements Scheduler {
     volatile boolean stopped;
 
     public SchedulerImpl(boolean isOnClsRedefinedSupported) {
+        this(isOnClsRedefinedSupported, null);
+    }
+
+    public SchedulerImpl(boolean isOnClsRedefinedSupported, ReloadTracker reloadTracker) {
         this.isOnClsRedefinedSupported = isOnClsRedefinedSupported;
+        this.reloadTracker = reloadTracker;
     }
 
     @Override
@@ -103,7 +120,15 @@ public class SchedulerImpl implements Scheduler {
             }
 
             // map may already contain equals command, put will replace it and reset timer
-            scheduledCommands.put(targetCommand, new ScheduleCommandConfig(timeout, behaviour, isOnClassRedefined));
+            long reloadId = reloadTracker == null ? 0 : reloadTracker.commandScheduled();
+            ScheduleCommandConfig config = new ScheduleCommandConfig(timeout, behaviour, isOnClassRedefined, reloadId);
+            ScheduleCommandConfig previous = scheduledCommands.put(targetCommand, config);
+            if (previous != null) {
+                reloadCommands.remove(previous);
+            }
+            if (reloadId != 0) {
+                reloadCommands.put(config, targetCommand);
+            }
             LOGGER.trace("{} scheduled for execution in {}ms", targetCommand, timeout);
         }
     }
@@ -128,18 +153,19 @@ public class SchedulerImpl implements Scheduler {
                 if (config.classesRedefined
                         || config.getTime() < currentTime && !isRedefining(config, currentTime)) {
                     // command is currently running
-                    if (runningCommands.contains(command)) {
+                    if (runningCommands.containsKey(command)) {
                         if (config.getBehaviour().equals(DuplicateSheduleBehaviour.SKIP)) {
                             LOGGER.debug("Skipping duplicate running command {}", command);
+                            reloadCommands.remove(config);
                             it.remove();
                         } else if (config.getBehaviour().equals(DuplicateSheduleBehaviour.RUN_DUPLICATE)) {
-                            canStart = canStart && executeCommand(command);
+                            canStart = canStart && executeCommand(command, config);
                             if (canStart) {
                                 it.remove();
                             }
                         }
                     } else {
-                        canStart = canStart && executeCommand(command);
+                        canStart = canStart && executeCommand(command, config);
                         if (canStart) {
                             it.remove();
                         }
@@ -151,31 +177,63 @@ public class SchedulerImpl implements Scheduler {
         return true;
     }
 
+    /**
+     * Finish the reload in progress if no redefinition runs and no command scheduled during it is pending.
+     */
+    private void updateReload() {
+        if (reloadTracker == null) {
+            return;
+        }
+        // before the checks, the reload does not finish if a redefinition starts or a command is scheduled after them
+        int changeCount = reloadTracker.getChangeCount();
+        final long currentTime = System.currentTimeMillis();
+        boolean idle;
+        synchronized (scheduledCommands) {
+            long reloadId = reloadTracker.getCurrentId();
+            // A timed-out execution can still be running. Never clear commands after update(), as the
+            // next reload may already have scheduled its first command by then.
+            reloadCommands.keySet().removeIf(config -> config.reloadId != reloadId);
+            if (reloadId == 0) {
+                return;
+            }
+            idle = reloadCommands.isEmpty() && !isRedefining(currentTime, RELOAD_QUIET_TIME);
+        }
+        reloadTracker.update(changeCount, idle, () -> isRedefining(currentTime, RELOAD_QUIET_TIME)
+                ? "the redefinition" : "commands " + reloadCommands.values());
+    }
+
     private boolean isRedefining(ScheduleCommandConfig config, long currentTime) {
-        return config.isOnClassRedefined && (redefinitionSteps.get() > 0 || currentTime < redefinitionEndExpected
-                || currentTime <= redefinitionStepFinished + config.timeout);
+        return config.isOnClassRedefined && isRedefining(currentTime, config.timeout);
+    }
+
+    private boolean isRedefining(long currentTime, int quietTime) {
+        return redefinitionSteps.get() > 0 || currentTime < redefinitionEndExpected
+                || currentTime <= redefinitionStepFinished + quietTime;
     }
 
     /**
      * Execute this command in a separate thread.
      *
      * @param command the command to execute
+     * @param config  this submission of the command
      * @return false if the thread was not started, the command has to wait for the next cycle
      */
-    private boolean executeCommand(Command command) {
+    private boolean executeCommand(Command command, ScheduleCommandConfig config) {
         boolean added = false;
         try {
-            added = runningCommands.add(command);
+            runningCommands.merge(command, 1, Integer::sum);
+            added = true;
             start(new CommandExecutor(command) {
                 @Override
                 public void finished() {
-                    runningCommands.remove(command);
+                    executionFinished(command);
+                    reloadCommands.remove(config);
                 }
             });
         } catch (Throwable t) {
             // e.g. OutOfMemoryError: unable to create native thread, it must not stop the scheduler
             if (added) {
-                runningCommands.remove(command);
+                executionFinished(command);
             }
             LOGGER.log(threadStartFailed ? AgentLogger.Level.DEBUG : AgentLogger.Level.ERROR,
                     "Unable to start the thread of {}, the command stays scheduled", t, command);
@@ -188,6 +246,10 @@ public class SchedulerImpl implements Scheduler {
         else
             LOGGER.debug("Executing {}", command);
         return true;
+    }
+
+    private void executionFinished(Command command) {
+        runningCommands.computeIfPresent(command, (key, executions) -> executions > 1 ? executions - 1 : null);
     }
 
     void start(CommandExecutor executor) {
@@ -204,6 +266,7 @@ public class SchedulerImpl implements Scheduler {
                 try {
                     if (stopped || !processCommands())
                         break;
+                    updateReload();
                     cycleFailed = false;
                 } catch (Throwable t) {
                     LOGGER.log(cycleFailed ? AgentLogger.Level.DEBUG : AgentLogger.Level.ERROR,
@@ -245,6 +308,11 @@ public class SchedulerImpl implements Scheduler {
     }
 
     @Override
+    public void onRedefinitionRejected() {
+        redefinitionEndExpected = 0;
+    }
+
+    @Override
     public void onClassesRedefined() {
         redefinitionReported = true;
         redefinitionEndExpected = 0;
@@ -273,8 +341,11 @@ public class SchedulerImpl implements Scheduler {
         // the end of the redefinition was reported, the command does not wait for its time any more
         boolean classesRedefined;
 
-        private ScheduleCommandConfig(int timeout, DuplicateSheduleBehaviour behaviour, boolean isOnClassRedefined)
+        final long reloadId;
+
+        private ScheduleCommandConfig(int timeout, DuplicateSheduleBehaviour behaviour, boolean isOnClassRedefined, long reloadId)
         {
+            this.reloadId = reloadId;
             this.timeout = timeout;
             this.time = System.currentTimeMillis() + timeout;
             this.behaviour = behaviour;

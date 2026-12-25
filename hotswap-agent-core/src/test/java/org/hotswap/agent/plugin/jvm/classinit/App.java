@@ -121,8 +121,9 @@ class App implements AutoCloseable {
 
     /**
      * @param redefinition is rejected by the JVM, before or after it calls the transformers
+     * @return true if the JVM called the transformers
      */
-    void rejected(String className, Redefinition redefinition) throws Exception {
+    boolean rejected(String className, Redefinition redefinition) throws Exception {
         final AtomicBoolean transformed = new AtomicBoolean();
         ClassFileTransformer transformer = new ClassFileTransformer() {
             @Override
@@ -145,7 +146,7 @@ class App implements AutoCloseable {
             // hotswap() wraps exceptions, but not errors, e.g. VerifyError
             if (transformed.get()) {
                 // JBR does not report the end of a rejected redefinition, the scheduler would wait 10s for it
-                PluginManager.getInstance().getScheduler().onClassesRedefined();
+                PluginManager.getInstance().getScheduler().onRedefinitionRejected();
                 assertTrue("reloadFlag is not reset", waitForReload());
             } else {
                 // nothing was scheduled, but a command of an earlier redefinition may still wait: keep its flag,
@@ -156,7 +157,7 @@ class App implements AutoCloseable {
                     }
                 }
             }
-            return;
+            return transformed.get();
         } finally {
             PluginManager.getInstance().getInstrumentation().removeTransformer(transformer);
         }

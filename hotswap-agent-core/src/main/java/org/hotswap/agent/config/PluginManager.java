@@ -34,6 +34,7 @@ import com.jetbrains.JBR;
 import org.hotswap.agent.command.Scheduler;
 import org.hotswap.agent.command.impl.SchedulerImpl;
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.reload.ReloadTracker;
 import org.hotswap.agent.util.HotswapTransformer;
 import org.hotswap.agent.util.classloader.ClassLoaderDefineClassPatcher;
 import org.hotswap.agent.watch.Watcher;
@@ -146,6 +147,7 @@ public class PluginManager {
      */
     public void init(Instrumentation instrumentation) {
         this.instrumentation = instrumentation;
+        AgentLogger.setListener(reloadTracker);
 
         if (watcher == null) {
             try {
@@ -159,7 +161,7 @@ public class PluginManager {
         if (scheduler == null) {
             String property = System.getProperty("hotswapagent.disableJbrHotswap");
             boolean isOnClsRedefinedSupported = JBR.isHotswapSupported() && !Boolean.parseBoolean(property);
-            scheduler = new SchedulerImpl(isOnClsRedefinedSupported);
+            scheduler = new SchedulerImpl(isOnClsRedefinedSupported, reloadTracker);
             if (isOnClsRedefinedSupported) {
                 JBR.getHotswap().addListener(new Hotswap.Listener() {
                     @Override
@@ -303,6 +305,15 @@ public class PluginManager {
         return scheduler;
     }
 
+    private final ReloadTracker reloadTracker = new ReloadTracker();
+
+    /**
+     * Returns the reports of the reloads.
+     */
+    public ReloadTracker getReloadTracker() {
+        return reloadTracker;
+    }
+
     /**
      * Redefine the supplied set of classes using the supplied bytecode.
      *
@@ -330,15 +341,24 @@ public class PluginManager {
                 definitions[i++] = new ClassDefinition(entry.getKey(), entry.getValue());
             }
             try {
-                LOGGER.reload("Reloading classes {} (autoHotswap)", Arrays.toString(classNames));
                 synchronized (hotswapLock) {
                     scheduler.onRedefinitionStepStarted();
+                    reloadTracker.agentRedefinitionStarted();
                     hotswapTransformer.getStaticInitializers().agentRedefinitionStarted();
+                    Throwable error = null;
                     try {
+                        LOGGER.reload("Reloading classes {} (autoHotswap)", Arrays.toString(classNames));
                         instrumentation.redefineClasses(definitions);
                         redefined = true;
+                    } catch (Throwable t) {
+                        error = t;
+                        throw t;
                     } finally {
+                        reloadTracker.agentRedefinitionFinished(reloadMap.keySet(), error);
                         scheduler.onRedefinitionStepFinished();
+                        if (error != null) {
+                            scheduler.onRedefinitionRejected();
+                        }
                         hotswapTransformer.getStaticInitializers().agentRedefinitionFinished(redefined);
                     }
                     // under the lock, so that another hotswap of the same class cannot finish in between
