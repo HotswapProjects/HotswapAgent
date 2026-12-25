@@ -22,7 +22,9 @@ import java.io.DataInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.ProtectionDomain;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,8 +67,8 @@ public class StaticInitializerRegistry {
         Change last;
     }
 
-    // changes of the classes HotswapAgent redefines in the current thread
-    private final ThreadLocal<List<Change>> agentChanges = new ThreadLocal<>();
+    // Each nested hotswap has its own result.
+    private final ThreadLocal<Deque<List<Change>>> agentChanges = new ThreadLocal<>();
 
     /**
      * A redefinition of a class.
@@ -159,10 +161,10 @@ public class StaticInitializerRegistry {
         synchronized (entries) {
             Entry entry = entries.computeIfAbsent(classLoader, k -> new HashMap<>())
                     .computeIfAbsent(className, k -> new Entry());
-            List<Change> changes = agentChanges.get();
-            entry.last = new Change(entry.current, after, changes != null);
-            if (changes != null) {
-                changes.add(entry.last);
+            Deque<List<Change>> stack = agentChanges.get();
+            entry.last = new Change(entry.current, after, stack != null);
+            if (stack != null) {
+                stack.peek().add(entry.last);
             }
         }
     }
@@ -228,12 +230,20 @@ public class StaticInitializerRegistry {
      * follow.
      */
     public void agentRedefinitionStarted() {
-        agentChanges.set(new ArrayList<Change>());
+        Deque<List<Change>> stack = agentChanges.get();
+        if (stack == null) {
+            stack = new ArrayDeque<>(1);
+            agentChanges.set(stack);
+        }
+        stack.push(new ArrayList<>());
     }
 
     public void agentRedefinitionFinished(boolean succeeded) {
-        List<Change> changes = agentChanges.get();
-        agentChanges.remove();
+        Deque<List<Change>> stack = agentChanges.get();
+        List<Change> changes = stack.pop();
+        if (stack.isEmpty()) {
+            agentChanges.remove();
+        }
         for (Change change : changes) {
             change.result.complete(succeeded);
         }

@@ -18,21 +18,29 @@
  */
 package org.hotswap.agent.command.impl;
 
+import org.hotswap.agent.command.Command;
 import org.hotswap.agent.command.CommandExecutionListener;
 import org.hotswap.agent.command.ReflectionCommand;
 import org.hotswap.agent.command.Scheduler;
+import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.reload.ReloadReport;
+import org.hotswap.agent.reload.ReloadTracker;
 import org.hotswap.agent.util.test.WaitHelper;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static junit.framework.TestCase.assertTrue;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 
 /**
  * @author Jiri Bubnik
@@ -106,6 +114,138 @@ public class SchedulerImplTest {
 
         scheduler.onClassesRedefined();
         assertTrue("Command not executed after the redefinition", WaitHelper.waitForResult(resultHolder));
+    }
+
+    @Test
+    public void commandDoesNotWaitForTheEndOfRejectedRedefinition() throws Exception {
+        scheduler.stop();
+        scheduler = new SchedulerImpl(true);
+        scheduler.run();
+        scheduler.onClassesRedefined();
+        final WaitHelper.ResultHolder resultHolder = new WaitHelper.ResultHolder();
+        command.setCommandExecutionListener(result -> resultHolder.result = true);
+
+        scheduler.onRedefinitionStepStarted();
+        scheduler.scheduleCommandOnClassesRedefinedOrTimeout(command, 0);
+        scheduler.onRedefinitionStepFinished();
+        scheduler.onRedefinitionRejected();
+
+        assertTrue("Command waits for the end of the rejected redefinition", WaitHelper.waitForResult(resultHolder, 5000));
+    }
+
+    @Test
+    public void reloadFinishesAfterTheCommandsScheduledDuringIt() throws Exception {
+        ReloadTracker tracker = new ReloadTracker();
+        scheduler.stop();
+        scheduler = new SchedulerImpl(false, tracker);
+        scheduler.run();
+        final CountDownLatch started = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+
+        scheduler.onRedefinitionStepStarted();
+        tracker.agentRedefinitionStarted();
+        scheduler.scheduleCommandOnClassesRedefinedOrTimeout(() -> {
+            started.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, 0);
+        Thread.sleep(500);
+        assertNull("Reload finished during the redefinition", tracker.waitForReload(0, 0));
+
+        scheduler.onRedefinitionStepFinished();
+        assertTrue("Command not executed", started.await(5, TimeUnit.SECONDS));
+        assertNull("Reload finished before the command", tracker.waitForReload(0, 500));
+
+        release.countDown();
+        assertNotNull("Reload not finished after the command", tracker.waitForReload(0, 5000));
+    }
+
+    @Test
+    public void commandScheduledJustAfterReloadFinishesBelongsToTheNextReload() throws Exception {
+        scheduler.stop();
+        CountDownLatch executed = new CountDownLatch(1);
+        ReloadTracker tracker = new ReloadTracker() {
+            @Override
+            public boolean update(int changeCount, boolean idle, Supplier<String> waitingFor) {
+                boolean finished = super.update(changeCount, idle, waitingFor);
+                if (finished && getLast().getId() == 1) {
+                    // Between finishing the first report and returning to the scheduler.
+                    agentRedefinitionStarted();
+                    scheduler.scheduleCommandOnClassesRedefinedOrTimeout(executed::countDown, 60000);
+                }
+                return finished;
+            }
+        };
+        scheduler = new SchedulerImpl(true, tracker);
+        tracker.agentRedefinitionStarted();
+        scheduler.run();
+        assertNotNull(tracker.waitForReload(0, 5000));
+        assertNull("Second reload finished with a queued command", tracker.waitForReload(1, 500));
+        scheduler.onClassesRedefined();
+        assertTrue(executed.await(5, TimeUnit.SECONDS));
+        assertNotNull(tracker.waitForReload(1, 5000));
+    }
+
+    @Test
+    public void exceptionOfCommandIsInTheReport() throws Exception {
+        ReloadTracker tracker = new ReloadTracker();
+        scheduler.stop();
+        scheduler = new SchedulerImpl(false, tracker);
+        AgentLogger.setListener(tracker);
+        try {
+            tracker.agentRedefinitionStarted();
+            scheduler.scheduleCommand(() -> {
+                throw new IllegalStateException("failing command");
+            }, 0);
+            // not before the command is scheduled, the reload would finish without it
+            scheduler.run();
+            ReloadReport report = tracker.waitForReload(0, 5000);
+
+            assertNotNull("Reload not finished", report);
+            assertEquals(ReloadReport.State.FINISHED_WITH_ERRORS, report.getState());
+            assertEquals(1, report.getMessages().size());
+            assertEquals("java.lang.IllegalStateException: failing command", report.getMessages().get(0).getThrowable());
+        } finally {
+            AgentLogger.setListener(null);
+        }
+    }
+
+    @Test
+    public void reloadWaitsForEachExecutionOfDuplicateCommand() throws Exception {
+        ReloadTracker tracker = new ReloadTracker();
+        scheduler.stop();
+        scheduler = new SchedulerImpl(false, tracker);
+        final AtomicInteger executions = new AtomicInteger();
+        final CountDownLatch firstStarted = new CountDownLatch(1);
+        final CountDownLatch secondStarted = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        Command duplicate = () -> {
+            if (executions.getAndIncrement() > 0) {
+                secondStarted.countDown();
+                return;
+            }
+            firstStarted.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+
+        tracker.agentRedefinitionStarted();
+        scheduler.scheduleCommand(duplicate, 0);
+        // not before the command is scheduled, the reload would finish without it
+        scheduler.run();
+        assertTrue("Command not executed", firstStarted.await(5, TimeUnit.SECONDS));
+        scheduler.scheduleCommand(duplicate, 0, Scheduler.DuplicateSheduleBehaviour.RUN_DUPLICATE);
+        assertTrue("Duplicate not executed", secondStarted.await(5, TimeUnit.SECONDS));
+        assertNull("Reload finished before the first execution", tracker.waitForReload(0, 700));
+
+        release.countDown();
+        assertNotNull("Reload not finished after the commands", tracker.waitForReload(0, 5000));
     }
 
     @Test
