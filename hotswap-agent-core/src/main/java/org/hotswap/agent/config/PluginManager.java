@@ -34,6 +34,7 @@ import com.jetbrains.JBR;
 import org.hotswap.agent.command.Scheduler;
 import org.hotswap.agent.command.impl.SchedulerImpl;
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.plugin.jvm.InstanceInitCommand;
 import org.hotswap.agent.util.HotswapTransformer;
 import org.hotswap.agent.util.classloader.ClassLoaderDefineClassPatcher;
 import org.hotswap.agent.watch.Watcher;
@@ -164,6 +165,8 @@ public class PluginManager {
                 JBR.getHotswap().addListener(new Hotswap.Listener() {
                     @Override
                     public void onClassesRedefined() {
+                        // before the scheduler runs the commands waiting for the redefinition
+                        InstanceInitCommand.take(scheduler);
                         scheduler.onClassesRedefined();
                     }
                 });
