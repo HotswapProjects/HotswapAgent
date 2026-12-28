@@ -609,6 +609,13 @@ public final class StaticInitializer {
     // ---------------------------------------- instructions ----------------------------------------
 
     private int stackGrow(CodeIterator it, int pc, int op) {
+        return stackGrow(constPool, it, pc, op);
+    }
+
+    /**
+     * @return the change of the depth of the operand stack by the instruction, in slots
+     */
+    static int stackGrow(ConstPool constPool, CodeIterator it, int pc, int op) {
         int index;
         String desc;
         switch (op) {
@@ -638,7 +645,7 @@ public final class StaticInitializer {
         }
     }
 
-    private static List<Integer> targets(CodeIterator it, int pc, int op) {
+    static List<Integer> targets(CodeIterator it, int pc, int op) {
         if (op >= Opcode.IFEQ && op <= Opcode.GOTO || op == Opcode.IFNULL || op == Opcode.IFNONNULL) {
             return Collections.singletonList(pc + it.s16bitAt(pc + 1));
         }
@@ -665,7 +672,7 @@ public final class StaticInitializer {
         return targets;
     }
 
-    private static int loadedLocal(CodeIterator it, int pc, int op) {
+    static int loadedLocal(CodeIterator it, int pc, int op) {
         if (op == Opcode.WIDE) {
             int wideOp = it.byteAt(pc + 1);
             return wideOp >= Opcode.ILOAD && wideOp <= Opcode.ALOAD || wideOp == Opcode.IINC ? it.u16bitAt(pc + 2) : -1;
@@ -676,7 +683,7 @@ public final class StaticInitializer {
         return op >= Opcode.ILOAD_0 && op <= Opcode.ALOAD_3 ? (op - Opcode.ILOAD_0) % 4 : -1;
     }
 
-    private static int storedLocal(CodeIterator it, int pc, int op) {
+    static int storedLocal(CodeIterator it, int pc, int op) {
         if (op == Opcode.WIDE) {
             int wideOp = it.byteAt(pc + 1);
             return wideOp >= Opcode.ISTORE && wideOp <= Opcode.ASTORE || wideOp == Opcode.IINC ? it.u16bitAt(pc + 2) : -1;

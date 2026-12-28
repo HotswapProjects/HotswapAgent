@@ -51,6 +51,7 @@ import javax.tools.ToolProvider;
 import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.plugin.jvm.ClassInitPlugin;
+import org.hotswap.agent.plugin.jvm.InstanceInitCommand;
 import org.hotswap.agent.util.test.WaitHelper;
 
 /**
@@ -164,13 +165,13 @@ class App implements AutoCloseable {
     }
 
     /**
-     * Wait until the scheduled commands of ClassInitPlugin have run.
+     * Wait until the scheduled commands of ClassInitPlugin and the initialization of instances have run.
      */
     boolean waitForReload() {
         return WaitHelper.waitForCommand(new WaitHelper.Command() {
             @Override
             public boolean result() {
-                return !ClassInitPlugin.reloadFlag;
+                return !ClassInitPlugin.reloadFlag && !InstanceInitCommand.isPending();
             }
         }, 15000);
     }
@@ -213,6 +214,12 @@ class App implements AutoCloseable {
         Field f = load(className).getDeclaredField(field);
         f.setAccessible(true);
         return f.get(null);
+    }
+
+    static Object getField(Object instance, String field) throws Exception {
+        Field f = instance.getClass().getDeclaredField(field);
+        f.setAccessible(true);
+        return f.get(instance);
     }
 
     void set(String className, String field, Object value) throws Exception {
