@@ -108,6 +108,21 @@ public class ReloadReportTest {
     }
 
     @Test
+    public void agentRedefinitionIncludesLoadedSubclass() throws Exception {
+        start(null, "class A {} class B extends A {}");
+        app.load("B");
+        app.hotswap("class A { int i; int value() { return i; } }");
+        ReloadReport report = report();
+        assertEquals(report.toString(), State.FINISHED, report.getState());
+        assertEquals(2, report.getClasses().size());
+        assertTrue(report.getClasses().stream().anyMatch(c -> "B".equals(c.getClassName())));
+        for (ClassReport c : report.getClasses()) {
+            assertEquals(Source.AGENT, c.getSource());
+            assertEquals(c.getClassName(), Status.REDEFINED, c.getStatus());
+        }
+    }
+
+    @Test
     public void agentRedefinition() throws Exception {
         start("changed", "class A { static final List<String> CODES = new ArrayList<>(Arrays.asList(\"A\")); static int i = Integer.parseInt(\"1\"); static String s = CODES + \"\"; }");
         app.hotswap("class A { static final List<String> CODES = new ArrayList<>(Arrays.asList(\"A\", \"B\")); static int i = Integer.parseInt(\"1\"); static String s = CODES + \"\"; }");

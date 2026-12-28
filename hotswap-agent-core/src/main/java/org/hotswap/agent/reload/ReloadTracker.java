@@ -273,6 +273,12 @@ public class ReloadTracker implements AgentLogger.Listener {
             // from the scheduler, even when checking whether a debugger redefinition succeeded.
             boolean waitForJvm = !overdue && now - reload.lastRedefinition <= EXTERNAL_REDEFINITION_TIMEOUT;
             for (Entry entry : reload.entries.values()) {
+                // The JVM may also transform loaded subclasses absent from the agent request.
+                if (entry.source == Source.AGENT && entry.status == Status.UNKNOWN
+                        && entry.redefinitions != RedefinitionCounter.UNKNOWN
+                        && RedefinitionCounter.get(entry.clazz) > entry.redefinitions) {
+                    entry.status = Status.REDEFINED;
+                }
                 if (entry.source == Source.EXTERNAL && entry.redefinitions != RedefinitionCounter.UNKNOWN) {
                     int count = RedefinitionCounter.get(entry.clazz);
                     if (count <= entry.redefinitions && waitForJvm) {
