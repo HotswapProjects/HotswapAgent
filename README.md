@@ -202,6 +202,8 @@ static field updates and command errors, are missing from the timed-out report.
 
 JMX clients can read the reports as `CompositeData` and the per-loader maps as `TabularData` without agent classes.
 
+AI coding agents can read the reports through the MCP server [hotswap-agent-mcp](hotswap-agent-mcp/README.md).
+
 How does it work?
 =================
 
