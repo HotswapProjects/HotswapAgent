@@ -62,9 +62,20 @@ public class AbstractClassBeanTransformer {
         ctClass.getDeclaredMethod("cleanupAfterBoot").instrument(new ExprEditor() {
             @Override
             public void edit(MethodCall m) throws CannotCompileException {
-                if (m.getMethodName().equals("getBooleanProperty")) {
-                    m.replace("{ if ($1 == org.jboss.weld.config.ConfigurationKey.ALLOW_OPTIMIZED_CLEANUP) { $_ = Boolean.FALSE; }"
-                            + " else { $_ = $proceed($$); } }");
+                if (m.getMethodName().equals("removeIf")) {
+                    m.replace("{" +
+                            "java.util.List kept = new java.util.ArrayList();" +
+                            "for (java.util.Iterator i = $0.iterator(); i.hasNext(); ) {" +
+                                "jakarta.enterprise.inject.spi.ObserverMethod observer = (jakarta.enterprise.inject.spi.ObserverMethod) i.next();" +
+                                "if (org.jboss.weld.util.reflection.Reflections.getRawType(observer.getObservedType())" +
+                                        " == jakarta.enterprise.inject.spi.ProcessInjectionTarget.class) {" +
+                                    "kept.add(observer);" +
+                                "}" +
+                            "}" +
+                            "$_ = $proceed($$);" +
+                            "kept.removeAll($0);" +
+                            "$0.addAll(kept);" +
+                        "}");
                 }
             }
         });
