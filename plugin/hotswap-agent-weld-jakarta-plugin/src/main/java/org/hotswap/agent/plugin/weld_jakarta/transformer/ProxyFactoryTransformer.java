@@ -48,8 +48,9 @@ public class ProxyFactoryTransformer {
     /**
      * Patch ProxyFactory class.
      * - add factory registration into constructor
-     * - changes call classLoader.loadClass(...) in getProxyClass() to ProxyClassLoadingDelegate.loadClass(classLoader, ...)
-     * - changes call ClassFileUtils.toClass() in createProxyClass() to ProxyClassLoadingDelegate.loadClass(...)
+     * - changes call proxyServices.loadClass(...) in getProxyClass() to ProxyClassLoadingDelegate.loadClass(proxyServices, ...),
+     *   otherwise the factory would find the existing proxy class and never generate it again
+     * - changes toClass() to ProxyClassLoadingDelegate.toClassWeld(...)
      *
      * @param classPool the class pool
      * @param ctClass   the ProxyFactory class
@@ -88,6 +89,15 @@ public class ProxyFactoryTransformer {
                 ) +
             "}" +
         "}");
+
+        ctClass.getDeclaredMethod("getProxyClass").instrument(new ExprEditor() {
+            @Override
+            public void edit(MethodCall m) throws CannotCompileException {
+                if (m.getClassName().equals("org.jboss.weld.serialization.spi.ProxyServices") && m.getMethodName().equals("loadClass")) {
+                    m.replace("{ $_ = org.hotswap.agent.plugin.weld_jakarta.command.ProxyClassLoadingDelegate.loadClass($0, $$); }");
+                }
+            }
+        });
 
         // Weld 5
         CtMethod oldMethod = ctClass.getDeclaredMethod("toClass");

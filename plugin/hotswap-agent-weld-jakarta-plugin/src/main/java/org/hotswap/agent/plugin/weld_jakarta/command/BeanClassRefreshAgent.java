@@ -20,7 +20,6 @@ package org.hotswap.agent.plugin.weld_jakarta.command;
 
 import java.io.File;
 import java.io.IOException;
-import java.lang.reflect.Type;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -309,31 +308,33 @@ public class BeanClassRefreshAgent {
         ClassLoader oldContextClassLoader = Thread.currentThread().getContextClassLoader();
 
         try {
-            ProxyClassLoadingDelegate.beginProxyRegeneration();
-            Class<?> proxyFactoryClass = null;
-
             for (Entry<Object, Object> entry : registeredBeans.entrySet()) {
                 Bean<?> bean = (Bean<?>) entry.getKey();
 
-                if (bean != null) {
-                    Set<Type> types = bean.getTypes();
-                    if (types.contains(proxyClass)) {
-                        Thread.currentThread().setContextClassLoader(bean.getBeanClass().getClassLoader());
-                        if (proxyFactoryClass == null) {
-                            proxyFactoryClass = classLoader.loadClass("org.jboss.weld.bean.proxy.ProxyFactory");
-                        }
-                        Object proxyFactory = entry.getValue();
-                        LOGGER.info("Recreate proxyClass '{}' for bean class '{}'.", proxyClass.getName(), bean.getClass());
-                        ReflectionHelper.invoke(proxyFactory, proxyFactoryClass, "getProxyClass", new Class[] {});
-                    }
+                if (bean != null && bean.getTypes().contains(proxyClass)) {
+                    Thread.currentThread().setContextClassLoader(bean.getBeanClass().getClassLoader());
+                    LOGGER.info("Recreate proxyClass '{}' for bean class '{}'.", proxyClass.getName(), bean.getClass());
+                    regenerateProxyClass(classLoader.loadClass("org.jboss.weld.bean.proxy.ProxyFactory"), entry.getValue());
                 }
             }
-
         } catch (Exception e) {
             LOGGER.error("recreateProxyFactory() exception {}.", e, e.getMessage());
         } finally {
             Thread.currentThread().setContextClassLoader(oldContextClassLoader);
-            ProxyClassLoadingDelegate.endProxyRegeneration();
+        }
+    }
+
+    /**
+     * Weld can be loaded by another class loader than this class (on WildFly by its own module), which has its own copy of
+     * the delegate. The regeneration has to be started in the copy that the proxy factory uses.
+     */
+    private static void regenerateProxyClass(Class<?> proxyFactoryClass, Object proxyFactory) throws ClassNotFoundException {
+        Class<?> delegateClass = Class.forName(ProxyClassLoadingDelegate.class.getName(), true, proxyFactoryClass.getClassLoader());
+        ReflectionHelper.invoke(null, delegateClass, "beginProxyRegeneration", new Class[] {});
+        try {
+            ReflectionHelper.invoke(proxyFactory, proxyFactoryClass, "getProxyClass", new Class[] {});
+        } finally {
+            ReflectionHelper.invoke(null, delegateClass, "endProxyRegeneration", new Class[] {});
         }
     }
 
