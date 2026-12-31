@@ -33,6 +33,7 @@ import org.hotswap.agent.plugin.weld_jakarta.WeldClassSignatureHelper;
 import org.hotswap.agent.plugin.weld_jakarta.WeldJakartaPlugin;
 import org.hotswap.agent.util.PluginManagerInvoker;
 import org.hotswap.agent.util.ReflectionHelper;
+import org.jboss.weld.Container;
 import org.jboss.weld.bean.builtin.BeanManagerProxy;
 import org.jboss.weld.bootstrap.spi.BeanDeploymentArchive;
 import org.jboss.weld.bootstrap.spi.BeansXml;
@@ -190,7 +191,7 @@ public class BeanClassRefreshAgent {
             // therefore we use class loader from BdaAgent class which is classloader for BDA
             Class<?> beanClass = bdaAgent.getClass().getClassLoader().loadClass(beanClassName);
 
-            BeanManagerImpl beanManager = resolveBeanManager(bdaAgent, oldContextClassLoader);
+            BeanManagerImpl beanManager = getArchiveBeanManager(bdaAgent, resolveBeanManager(bdaAgent, oldContextClassLoader));
             if (beanManager == null) {
                 LOGGER.error("Bean reloading failed. Unable to obtain BeanManager for archive '{}'", archivePath);
                 return;
@@ -214,6 +215,27 @@ public class BeanClassRefreshAgent {
             reloadFlag = false;
             Thread.currentThread().setContextClassLoader(oldContextClassLoader);
         }
+    }
+
+    /**
+     * Returns the bean manager of the archive. The one CDI.current() returns may belong to another archive of the
+     * deployment. In an EAR on WildFly it does not see the beans of a WAR: a redefined bean would not be found there, and
+     * would be defined again as a new one instead of being reloaded.
+     */
+    private static BeanManagerImpl getArchiveBeanManager(BeanClassRefreshAgent bdaAgent, BeanManagerImpl beanManager) {
+        if (beanManager == null) {
+            return null;
+        }
+        try {
+            BeanManagerImpl archiveBeanManager = Container.instance(beanManager).beanDeploymentArchives()
+                    .get(bdaAgent.getDeploymentArchive());
+            if (archiveBeanManager != null) {
+                return archiveBeanManager;
+            }
+        } catch (Exception | LinkageError e) {
+            LOGGER.debug("Unable to get the bean manager of archive '{}'.", e, bdaAgent.getArchivePath());
+        }
+        return beanManager;
     }
 
     private static BeanManagerImpl resolveBeanManager(BeanClassRefreshAgent bdaAgent, ClassLoader previousCl) {
