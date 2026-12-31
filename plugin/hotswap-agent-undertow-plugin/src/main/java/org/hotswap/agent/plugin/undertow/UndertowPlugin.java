@@ -47,9 +47,6 @@ import org.hotswap.agent.util.ReflectionHelper;
 public class UndertowPlugin {
     private static AgentLogger LOGGER = AgentLogger.getLogger(UndertowPlugin.class);
 
-    // Undertow resource manager object to a application classloader
-    static Map<Object, ClassLoader> registeredResourceManagersMap = new HashMap<>();
-
     // For each app classloader map of undertow repository name to associated watch resource classloader
     private static Map<ClassLoader, Map<String, ClassLoader>> extraRepositories = new HashMap<>();
 
@@ -63,7 +60,6 @@ public class UndertowPlugin {
     public static void init(ClassLoader appClassLoader, Object resourceManager) {
 
         String version = resolveUndertowVersion(appClassLoader);
-        registeredResourceManagersMap.put(resourceManager, appClassLoader);
 
         // create plugin configuration in advance to get extraClasspath and watchResources properties
         PluginConfiguration pluginConfiguration = new PluginConfiguration(appClassLoader);
