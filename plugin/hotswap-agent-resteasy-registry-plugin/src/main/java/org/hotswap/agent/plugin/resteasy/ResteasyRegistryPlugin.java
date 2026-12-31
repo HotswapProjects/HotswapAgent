@@ -156,7 +156,7 @@ public class ResteasyRegistryPlugin {
 
     @OnClassFileEvent(classNameRegexp = ".*", events = { FileEvent.CREATE })
     public void newEntity(ClassLoader classLoader, CtClass clazz) throws Exception {
-        if (AnnotationHelper.hasAnnotation(clazz, PATH_ANNOTATION)) {
+        if (!isGeneratedClass(clazz.getName()) && AnnotationHelper.hasAnnotation(clazz, PATH_ANNOTATION)) {
             if(LOGGER.isLevelEnabled(Level.TRACE)) {
                 LOGGER.trace("Load @Path annotated class {}", clazz.getName());
             }
