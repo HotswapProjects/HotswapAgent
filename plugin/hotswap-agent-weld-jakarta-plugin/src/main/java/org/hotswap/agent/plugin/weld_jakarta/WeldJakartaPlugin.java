@@ -20,6 +20,8 @@ package org.hotswap.agent.plugin.weld_jakarta;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -30,6 +32,7 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,6 +49,7 @@ import org.hotswap.agent.javassist.CtClass;
 import org.hotswap.agent.javassist.CtMethod;
 import org.hotswap.agent.javassist.NotFoundException;
 import org.hotswap.agent.javassist.bytecode.Descriptor;
+import org.hotswap.agent.javassist.util.proxy.RuntimeSupport;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.plugin.weld_jakarta.command.BdaAgentRegistry;
 import org.hotswap.agent.plugin.weld_jakarta.command.BeanClassRefreshCommand;
@@ -113,7 +117,9 @@ public class WeldJakartaPlugin {
     private Map<Object, Object> registeredProxiedBeans = new WeakHashMap<>();
 
     // bean -> instances the EE container (not a CDI context) keeps
-    private final Map<Object, List<WeakReference<Object>>> componentInstances = new WeakHashMap<>();
+    private final Map<Object, Set<InstanceReference>> componentInstances = new WeakHashMap<>();
+
+    private final ReferenceQueue<Object> unusedInstances = new ReferenceQueue<>();
 
     private BeanReloadStrategy beanReloadStrategy;
 
@@ -234,9 +240,11 @@ public class WeldJakartaPlugin {
      */
     public void registerComponentInstance(Object bean, Object instance) {
         synchronized (componentInstances) {
-            List<WeakReference<Object>> instances = componentInstances.computeIfAbsent(bean, b -> new ArrayList<>());
-            instances.removeIf(reference -> reference.get() == null);
-            instances.add(new WeakReference<>(instance));
+            for (Reference<?> unused = unusedInstances.poll(); unused != null; unused = unusedInstances.poll()) {
+                ((InstanceReference) unused).remove();
+            }
+            Set<InstanceReference> instances = componentInstances.computeIfAbsent(bean, b -> new LinkedHashSet<>());
+            instances.add(new InstanceReference(instance, unusedInstances, instances));
         }
     }
 
@@ -247,7 +255,7 @@ public class WeldJakartaPlugin {
     public List<Object> getComponentInstances(Object bean) {
         List<Object> result = new ArrayList<>();
         synchronized (componentInstances) {
-            for (WeakReference<Object> reference : componentInstances.getOrDefault(bean, Collections.emptyList())) {
+            for (InstanceReference reference : componentInstances.getOrDefault(bean, Collections.emptySet())) {
                 Object instance = reference.get();
                 if (instance != null) {
                     result.add(instance);
@@ -320,22 +328,26 @@ public class WeldJakartaPlugin {
         if (!ejb) {
             return;
         }
-        Set<String> known = new HashSet<>();
-        for (Method method : original.getMethods()) {
-            known.add(method.getName() + "/" + method.getParameterCount());
-        }
-        Set<String> added = new TreeSet<>();
-        for (CtMethod method : ctClass.getDeclaredMethods()) {
-            int modifiers = method.getModifiers();
-            if (Modifier.isPublic(modifiers) && !Modifier.isStatic(modifiers)
-                    && !known.contains(method.getName() + "/" + Descriptor.numOfParameters(method.getSignature()))) {
-                added.add(method.getName());
-            }
-        }
+        Set<String> added = getNewPublicMethods(ctClass, original);
         if (!added.isEmpty()) {
             LOGGER.warning("Other classes cannot call new public methods of EJB {} before the application is deployed again: {}",
                     original.getName(), added);
         }
+    }
+
+    static Set<String> getNewPublicMethods(CtClass ctClass, Class<?> original) {
+        Set<String> known = new HashSet<>();
+        for (Method method : original.getMethods()) {
+            known.add(method.getName() + Descriptor.toString(RuntimeSupport.makeDescriptor(method)));
+        }
+        Set<String> added = new TreeSet<>();
+        for (CtMethod method : ctClass.getDeclaredMethods()) {
+            String signature = method.getName() + Descriptor.toString(method.getSignature());
+            if (Modifier.isPublic(method.getModifiers()) && !Modifier.isStatic(method.getModifiers()) && !known.contains(signature)) {
+                added.add(signature);
+            }
+        }
+        return added;
     }
 
     private boolean isAppClassLoaderOf(ClassLoader classLoader) {
@@ -396,4 +408,18 @@ public class WeldJakartaPlugin {
         return false;
     }
 
+    // Knows the set it is in, so that it can be removed when its instance is gone.
+    private static class InstanceReference extends WeakReference<Object> {
+
+        private final Set<InstanceReference> instances;
+
+        InstanceReference(Object instance, ReferenceQueue<Object> queue, Set<InstanceReference> instances) {
+            super(instance, queue);
+            this.instances = instances;
+        }
+
+        void remove() {
+            instances.remove(this);
+        }
+    }
 }
