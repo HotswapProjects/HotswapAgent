@@ -54,6 +54,7 @@ import org.jboss.weld.annotated.enhanced.jlr.EnhancedAnnotatedTypeImpl;
 import org.jboss.weld.annotated.slim.SlimAnnotatedType;
 import org.jboss.weld.bean.AbstractClassBean;
 import org.jboss.weld.bean.ManagedBean;
+import org.jboss.weld.bean.SessionBean;
 import org.jboss.weld.bean.attributes.BeanAttributesFactory;
 // import org.jboss.weld.context.ContextNotActiveException;
 import org.jboss.weld.manager.BeanManagerImpl;
@@ -113,6 +114,9 @@ public class BeanReloadExecutor {
                     EnhancedAnnotatedType eat = createAnnotatedTypeForExistingBeanClass(bdaId, bean);
                     if (!eat.isAbstract() || !eat.getJavaClass().isInterface()) { // injectionTargetCannotBeCreatedForInterface
                         ((AbstractClassBean)bean).setProducer(createInjectionTarget(beanManager, eat, bean));
+                        if (bean instanceof SessionBean) {
+                            doReinjectComponentInstances(beanManager, (AbstractClassBean) bean);
+                        }
                         if (isReinjectingContext(bean) || HaCdiCommons.isInExtraScope(bean)) {
                             doReloadAbstractClassBean(beanManager, (AbstractClassBean) bean, oldSignatures, reloadStrategy);
                             LOGGER.debug("Bean reloaded '{}'", bean.getBeanClass().getName());
@@ -143,6 +147,15 @@ public class BeanReloadExecutor {
         } catch (RuntimeException e) {
             LOGGER.warning("CDI extensions could not process the injection of bean '{}' again", e, bean.getBeanClass().getName());
             return injectionTarget;
+        }
+    }
+
+    /**
+     * Inject the existing instances of a session bean again. The EJB container keeps them, not a CDI context.
+     */
+    private static void doReinjectComponentInstances(BeanManagerImpl beanManager, AbstractClassBean<?> bean) {
+        for (Object instance : ComponentInstanceRegistrar.getInstances(bean, bean.getBeanClass().getClassLoader())) {
+            doCallInject(beanManager, bean, instance);
         }
     }
 

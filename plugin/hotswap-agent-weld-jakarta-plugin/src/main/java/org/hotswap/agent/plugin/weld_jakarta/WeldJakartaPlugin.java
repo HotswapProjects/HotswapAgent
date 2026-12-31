@@ -20,11 +20,15 @@ package org.hotswap.agent.plugin.weld_jakarta;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Modifier;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -43,6 +47,7 @@ import org.hotswap.agent.plugin.weld_jakarta.transformer.AbstractClassBeanTransf
 import org.hotswap.agent.plugin.weld_jakarta.transformer.BeanDeploymentArchiveTransformer;
 import org.hotswap.agent.plugin.weld_jakarta.transformer.CdiContextsTransformer;
 import org.hotswap.agent.plugin.weld_jakarta.transformer.ProxyFactoryTransformer;
+import org.hotswap.agent.plugin.weld_jakarta.transformer.WildFlyComponentTransformer;
 import org.hotswap.agent.util.AnnotationHelper;
 import org.hotswap.agent.util.IOUtils;
 import org.hotswap.agent.util.ReflectionHelper;
@@ -62,7 +67,8 @@ import org.hotswap.agent.watch.Watcher;
         description = "Weld Jakarta framework(http://weld.cdi-spec.org/). Reload, reinject bean, redefine proxy class after bean class definition/redefinition.",
         testedVersions = {"5.1.2"},
         expectedVersions = {"5.x"},
-        supportClass = {BeanDeploymentArchiveTransformer.class, ProxyFactoryTransformer.class, AbstractClassBeanTransformer.class, CdiContextsTransformer.class})
+        supportClass = {BeanDeploymentArchiveTransformer.class, ProxyFactoryTransformer.class, AbstractClassBeanTransformer.class, CdiContextsTransformer.class,
+                WildFlyComponentTransformer.class})
 public class WeldJakartaPlugin {
 
     private static AgentLogger LOGGER = AgentLogger.getLogger(WeldJakartaPlugin.class);
@@ -97,6 +103,9 @@ public class WeldJakartaPlugin {
     boolean initialized = false;
 
     private Map<Object, Object> registeredProxiedBeans = new WeakHashMap<>();
+
+    // bean -> instances the EE container (not a CDI context) keeps
+    private final Map<Object, List<WeakReference<Object>>> componentInstances = new WeakHashMap<>();
 
     private BeanReloadStrategy beanReloadStrategy;
 
@@ -207,6 +216,37 @@ public class WeldJakartaPlugin {
             }
             registeredProxiedBeans.put(bean, proxyFactory);
         }
+    }
+
+    /**
+     * Register an instance of an EE component (EJB), to inject it again when its class is redefined.
+     *
+     * @param bean     the bean of the component
+     * @param instance the instance
+     */
+    public void registerComponentInstance(Object bean, Object instance) {
+        synchronized (componentInstances) {
+            List<WeakReference<Object>> instances = componentInstances.computeIfAbsent(bean, b -> new ArrayList<>());
+            instances.removeIf(reference -> reference.get() == null);
+            instances.add(new WeakReference<>(instance));
+        }
+    }
+
+    /**
+     * @param bean the bean of an EE component (EJB)
+     * @return its living instances
+     */
+    public List<Object> getComponentInstances(Object bean) {
+        List<Object> result = new ArrayList<>();
+        synchronized (componentInstances) {
+            for (WeakReference<Object> reference : componentInstances.getOrDefault(bean, Collections.emptyList())) {
+                Object instance = reference.get();
+                if (instance != null) {
+                    result.add(instance);
+                }
+            }
+        }
+        return result;
     }
 
     /**
