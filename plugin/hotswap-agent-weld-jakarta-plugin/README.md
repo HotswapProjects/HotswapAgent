@@ -25,5 +25,9 @@ proxy factory instance is found and is forced to recreate proxy class.
 Weld started by WildFly drops the observers of `ProcessInjectionTarget` after the start (optimized cleanup). The plugin keeps
 them, because RESTEasy's one adds the support for `@Context` to a bean, also to a reloaded one.
 
+#### Limitations
+WildFly generates the views of an EJB when it deploys the application. A new public method of an EJB does not work before
+the application is deployed again, the plugin logs a warning. Changes in existing methods and new injection points work.
+
 # TODO:
 If a new proxy class is created than weld creates common beans instead proxied beans.

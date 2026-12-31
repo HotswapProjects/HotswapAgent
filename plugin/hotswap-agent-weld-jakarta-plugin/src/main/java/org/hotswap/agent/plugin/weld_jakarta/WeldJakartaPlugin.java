@@ -21,6 +21,7 @@ package org.hotswap.agent.plugin.weld_jakarta;
 import java.io.File;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.net.MalformedURLException;
 import java.net.URI;
@@ -28,8 +29,11 @@ import java.net.URISyntaxException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.WeakHashMap;
 
 import org.hotswap.agent.annotation.Init;
@@ -39,7 +43,9 @@ import org.hotswap.agent.annotation.Plugin;
 import org.hotswap.agent.command.Scheduler;
 import org.hotswap.agent.config.PluginConfiguration;
 import org.hotswap.agent.javassist.CtClass;
+import org.hotswap.agent.javassist.CtMethod;
 import org.hotswap.agent.javassist.NotFoundException;
+import org.hotswap.agent.javassist.bytecode.Descriptor;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.plugin.weld_jakarta.command.BdaAgentRegistry;
 import org.hotswap.agent.plugin.weld_jakarta.command.BeanClassRefreshCommand;
@@ -74,6 +80,8 @@ public class WeldJakartaPlugin {
     private static AgentLogger LOGGER = AgentLogger.getLogger(WeldJakartaPlugin.class);
 
     private static final String VETOED_ANNOTATION = "jakarta.enterprise.inject.Vetoed";
+    private static final String[] EJB_ANNOTATIONS = { "jakarta.ejb.Stateless", "jakarta.ejb.Stateful",
+            "jakarta.ejb.Singleton" };
     private static final String DS_EXCLUDED_ANNOTATION = "org.apache.deltaspike.core.api.exclude.Exclude";
 
     /** True for UnitTests */
@@ -286,6 +294,8 @@ public class WeldJakartaPlugin {
             return;
         }
 
+        warnNewEjbMethods(ctClass, original);
+
         try {
             String archivePath = getArchivePath(classLoader, ctClass, original.getName());
             if (isBdaRegistered(classLoader, archivePath)) {
@@ -298,6 +308,33 @@ public class WeldJakartaPlugin {
             }
         } catch (Exception e) {
             LOGGER.error("classReload() exception {}.", e, e.getMessage());
+        }
+    }
+
+    // The container generates the views of an EJB when it deploys the application, they do not get new methods.
+    private void warnNewEjbMethods(CtClass ctClass, Class<?> original) {
+        boolean ejb = false;
+        for (String annotation : EJB_ANNOTATIONS) {
+            ejb |= AnnotationHelper.hasAnnotation(ctClass, annotation);
+        }
+        if (!ejb) {
+            return;
+        }
+        Set<String> known = new HashSet<>();
+        for (Method method : original.getMethods()) {
+            known.add(method.getName() + "/" + method.getParameterCount());
+        }
+        Set<String> added = new TreeSet<>();
+        for (CtMethod method : ctClass.getDeclaredMethods()) {
+            int modifiers = method.getModifiers();
+            if (Modifier.isPublic(modifiers) && !Modifier.isStatic(modifiers)
+                    && !known.contains(method.getName() + "/" + Descriptor.numOfParameters(method.getSignature()))) {
+                added.add(method.getName());
+            }
+        }
+        if (!added.isEmpty()) {
+            LOGGER.warning("Other classes cannot call new public methods of EJB {} before the application is deployed again: {}",
+                    original.getName(), added);
         }
     }
 
