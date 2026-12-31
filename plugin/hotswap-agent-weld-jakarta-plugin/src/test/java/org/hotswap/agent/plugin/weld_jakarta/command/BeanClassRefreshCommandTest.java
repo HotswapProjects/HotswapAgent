@@ -20,12 +20,23 @@ package org.hotswap.agent.plugin.weld_jakarta.command;
 
 import static org.junit.Assert.assertEquals;
 
+import java.net.URI;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
+import org.hotswap.agent.annotation.FileEvent;
+import org.hotswap.agent.config.PluginManager;
+import org.hotswap.agent.javassist.ClassPool;
+import org.hotswap.agent.javassist.CtClass;
+import org.hotswap.agent.javassist.CtField;
+import org.hotswap.agent.javassist.CtMethod;
 import org.hotswap.agent.plugin.weld_jakarta.BeanReloadStrategy;
+import org.hotswap.agent.util.HotswapTransformer;
+import org.hotswap.agent.watch.WatchFileEvent;
 import org.junit.Test;
 
 public class BeanClassRefreshCommandTest {
@@ -39,15 +50,113 @@ public class BeanClassRefreshCommandTest {
         Map<String, String> oldFullSignatures = new HashMap<>();
         Map<String, String> oldSignatures = new HashMap<>();
 
-        BeanClassRefreshCommand.collectOldSignatures(Arrays.asList(newCommand("old"), newCommand("new")), oldFullSignatures,
+        BeanClassRefreshCommand.collectOldSignatures(Arrays.asList(newCommand(null, "old"), newCommand(null, "new")), oldFullSignatures,
                 oldSignatures);
 
         assertEquals(Collections.singletonMap("test.Bean", "old full"), oldFullSignatures);
         assertEquals(Collections.singletonMap("test.Bean", "old by strategy"), oldSignatures);
     }
 
-    private static BeanClassRefreshCommand newCommand(String version) {
-        return new BeanClassRefreshCommand(null, "archive", new HashMap<>(), "test.Bean", version + " full", version + " proxy",
+    /**
+     * Both redefinitions are processed at once, the bean is reloaded one time.
+     */
+    @Test
+    public void classRedefinedTwiceIsReloadedOnce() throws Exception {
+        ClassLoader classLoader = newClassLoaderWithRecordingAgent();
+        BeanClassRefreshCommand command = newCommand(classLoader, "old");
+        command.merge(newCommand(classLoader, "new"));
+
+        command.executeCommand();
+
+        assertEquals(Collections.singletonList("test.Bean {test.Bean=old full} {test.Bean=old by strategy} CLASS_CHANGE"),
+                getReloads(classLoader));
+    }
+
+    /**
+     * The command of a new class file knows neither the signatures nor the reload strategy.
+     */
+    @Test
+    public void redefinitionIsPreferredToNewClassFile() throws Exception {
+        ClassLoader classLoader = newClassLoaderWithRecordingAgent();
+        BeanClassRefreshCommand command = new BeanClassRefreshCommand(classLoader, "/archive", newClassFileEvent());
+        command.merge(newCommand(classLoader, "old"));
+
+        command.executeCommand();
+
+        assertEquals(Collections.singletonList("test.Bean {test.Bean=old full} {test.Bean=old by strategy} CLASS_CHANGE"),
+                getReloads(classLoader));
+    }
+
+    private static BeanClassRefreshCommand newCommand(ClassLoader classLoader, String version) {
+        return new BeanClassRefreshCommand(classLoader, "/archive", new HashMap<>(), "test.Bean", version + " full", version + " proxy",
                 version + " by strategy", BeanReloadStrategy.CLASS_CHANGE);
+    }
+
+    private static WatchFileEvent newClassFileEvent() {
+        return new WatchFileEvent() {
+            @Override
+            public FileEvent getEventType() {
+                return FileEvent.CREATE;
+            }
+
+            @Override
+            public URI getURI() {
+                return URI.create("file:/archive/test/Bean.class");
+            }
+
+            @Override
+            public boolean isFile() {
+                return true;
+            }
+
+            @Override
+            public boolean isDirectory() {
+                return false;
+            }
+        };
+    }
+
+    // The command calls the agent class in the class loader of the application. This one only records the calls.
+    private static ClassLoader newClassLoaderWithRecordingAgent() throws Exception {
+        ClassPool classPool = new ClassPool();
+        classPool.appendSystemPath();
+        Map<String, byte[]> classes = new HashMap<>();
+        classes.put("test.Bean", classPool.makeClass("test.Bean").toBytecode());
+        CtClass agent = classPool.makeClass(BeanClassRefreshAgent.class.getName());
+        agent.addField(CtField.make("public static final java.util.List reloads = new java.util.ArrayList();", agent));
+        agent.addMethod(CtMethod.make("public static void reloadBean("
+                + "ClassLoader classLoader, String archivePath, String className, java.util.Map oldFullSignatures,"
+                + " java.util.Map oldSignatures, String strategy) {"
+                + " reloads.add(className + \" \" + oldFullSignatures + \" \" + oldSignatures + \" \" + strategy); }", agent));
+        agent.addMethod(CtMethod.make("public static void recreateProxy(ClassLoader classLoader, String archivePath, java.util.Map beans,"
+                + " String className, String oldSignature) { }", agent));
+        classes.put(agent.getName(), agent.toBytecode());
+        return new RecordingClassLoader(classes);
+    }
+
+    private static Object getReloads(ClassLoader classLoader) throws Exception {
+        return classLoader.loadClass(BeanClassRefreshAgent.class.getName()).getField("reloads").get(null);
+    }
+
+    private static class RecordingClassLoader extends ClassLoader {
+
+        RecordingClassLoader(Map<String, byte[]> classes) {
+            super(BeanClassRefreshCommandTest.class.getClassLoader());
+            // otherwise HotswapAgent copies the real classes of the plugin to this class loader
+            HotswapTransformer transformer = PluginManager.getInstance().getHotswapTransformer();
+            List<Pattern> excluded = transformer.getExcludedClassLoaderPatterns();
+            transformer.setExcludedClassLoaderPatterns(Collections.singletonList(Pattern.compile(Pattern.quote(getClass().getName()))));
+            try {
+                classes.forEach((name, bytes) -> defineClass(name, bytes, 0, bytes.length));
+            } finally {
+                transformer.setExcludedClassLoaderPatterns(excluded);
+            }
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            Class<?> loaded = findLoadedClass(name);
+            return loaded != null ? loaded : super.loadClass(name, resolve);
+        }
     }
 }

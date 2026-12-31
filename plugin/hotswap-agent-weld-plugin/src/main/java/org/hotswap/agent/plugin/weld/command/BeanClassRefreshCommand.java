@@ -20,7 +20,9 @@ package org.hotswap.agent.plugin.weld.command;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -121,8 +123,7 @@ public class BeanClassRefreshCommand extends MergeableCommand {
 
             collectOldSignatures(mergedCommands, oldFullSignatures, oldSignatures);
 
-            for (Command cmd1: mergedCommands) {
-                BeanClassRefreshCommand bcrCmd1 = (BeanClassRefreshCommand) cmd1;
+            for (BeanClassRefreshCommand bcrCmd1: getCommandPerClass(mergedCommands)) {
                 boolean found = false;
                 for (Command cmd2: mergedCommands) {
                     BeanClassRefreshCommand bcrCmd2 = (BeanClassRefreshCommand) cmd2;
@@ -150,6 +151,19 @@ public class BeanClassRefreshCommand extends MergeableCommand {
             oldFullSignatures.putIfAbsent(bcrCmd.className, bcrCmd.oldFullSignature);
             oldSignatures.putIfAbsent(bcrCmd.className, bcrCmd.oldSignatureByStrategy);
         }
+    }
+
+    /**
+     * Returns one command for each class, a class redefined several times is reloaded once. Only the command of a redefinition
+     * has a reload strategy, so it is preferred to the one of a new class file.
+     */
+    private static Collection<BeanClassRefreshCommand> getCommandPerClass(List<? extends Command> commands) {
+        Map<String, BeanClassRefreshCommand> result = new LinkedHashMap<>();
+        for (Command cmd : commands) {
+            result.merge(((BeanClassRefreshCommand) cmd).className, (BeanClassRefreshCommand) cmd,
+                    (first, next) -> first.event == null ? first : next);
+        }
+        return result.values();
     }
 
     private void recreateProxy(List<Command> mergedCommands) {
