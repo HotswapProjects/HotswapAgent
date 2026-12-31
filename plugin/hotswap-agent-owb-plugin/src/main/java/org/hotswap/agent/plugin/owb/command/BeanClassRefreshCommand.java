@@ -139,11 +139,7 @@ public class BeanClassRefreshCommand extends MergeableCommand {
                 Map<String, String> oldFullSignatures = new HashMap<>();
                 Map<String, String> oldSignatures = new HashMap<>();
 
-                for (Command cmd: mergedCommands) {
-                    BeanClassRefreshCommand bcrCmd = (BeanClassRefreshCommand) cmd;
-                    oldFullSignatures.put(bcrCmd.className, bcrCmd.oldFullSignature);
-                    oldSignatures.put(bcrCmd.className, bcrCmd.oldSignatureByStrategy);
-                }
+                collectOldSignatures(mergedCommands, oldFullSignatures, oldSignatures);
 
                 for (Command cmd1: mergedCommands) {
                     BeanClassRefreshCommand bcrCmd1 = (BeanClassRefreshCommand) cmd1;
@@ -169,6 +165,19 @@ public class BeanClassRefreshCommand extends MergeableCommand {
        } finally {
            BeanClassRefreshCommand.reloadFlag = false;
        }
+    }
+
+    /**
+     * Collects the signatures the beans were loaded with. A class may be redefined several times before the commands are
+     * executed, only the first command has its original signature.
+     */
+    static void collectOldSignatures(List<? extends Command> commands, Map<String, String> oldFullSignatures,
+            Map<String, String> oldSignatures) {
+        for (Command cmd : commands) {
+            BeanClassRefreshCommand bcrCmd = (BeanClassRefreshCommand) cmd;
+            oldFullSignatures.putIfAbsent(bcrCmd.className, bcrCmd.oldFullSignature);
+            oldSignatures.putIfAbsent(bcrCmd.className, bcrCmd.oldSignatureByStrategy);
+        }
     }
 
     private void recreateProxy(List<Command> mergedCommands) {
