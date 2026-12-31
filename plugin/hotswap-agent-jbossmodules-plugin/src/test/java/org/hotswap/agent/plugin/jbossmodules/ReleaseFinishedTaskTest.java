@@ -19,6 +19,7 @@
 package org.hotswap.agent.plugin.jbossmodules;
 
 import static org.junit.Assert.assertNull;
+import static org.junit.Assume.assumeTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -33,7 +34,6 @@ import java.util.concurrent.TimeUnit;
 
 import org.hotswap.agent.javassist.ClassPool;
 import org.hotswap.agent.javassist.CtClass;
-import org.jboss.threads.EnhancedQueueExecutor;
 import org.junit.Test;
 
 /**
@@ -41,10 +41,13 @@ import org.junit.Test;
  */
 public class ReleaseFinishedTaskTest {
 
-    private static final String TASK_CLASS = "org.jboss.threads.EnhancedQueueExecutor$Task";
+    // by name, the versions of JBoss Threads with this problem need Java 17 and the tests are also compiled with Java 11
+    private static final String EXECUTOR_CLASS = "org.jboss.threads.EnhancedQueueExecutor";
+    private static final String TASK_CLASS = EXECUTOR_CLASS + "$Task";
 
     @Test
     public void workerDoesNotKeepClassLoaderOfFirstTask() throws Exception {
+        assumeTrue("JBoss Threads needs Java 17", Runtime.version().feature() >= 17);
         ExecutorService executor = newPatchedExecutor();
         try {
             WeakReference<ClassLoader> application = runTaskOfApplication(executor);
@@ -105,7 +108,7 @@ public class ReleaseFinishedTaskTest {
                 }
             }
         };
-        Object builder = classLoader.loadClass(EnhancedQueueExecutor.class.getName() + "$Builder").getDeclaredConstructor().newInstance();
+        Object builder = classLoader.loadClass(EXECUTOR_CLASS + "$Builder").getDeclaredConstructor().newInstance();
         // as the thread factory of JBoss Threads, a new thread would inherit the context class loader of the application
         ThreadFactory threadFactory = runnable -> {
             Thread thread = new Thread(runnable, "worker");
