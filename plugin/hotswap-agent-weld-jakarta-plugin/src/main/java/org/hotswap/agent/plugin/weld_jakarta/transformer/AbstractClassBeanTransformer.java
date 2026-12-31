@@ -24,6 +24,8 @@ import org.hotswap.agent.javassist.ClassPool;
 import org.hotswap.agent.javassist.CtClass;
 import org.hotswap.agent.javassist.CtMethod;
 import org.hotswap.agent.javassist.NotFoundException;
+import org.hotswap.agent.javassist.expr.ExprEditor;
+import org.hotswap.agent.javassist.expr.MethodCall;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.plugin.cdi.HaCdiCommons;
 
@@ -46,5 +48,26 @@ public class AbstractClassBeanTransformer {
         CtMethod method = ctClass.getDeclaredMethod("cleanupAfterBoot");
         method.setBody("{ }");
         LOGGER.debug("AbstractClassBean.cleanupAfterBoot patched");
+    }
+
+    /**
+     * WildFly allows Weld to drop the observers of ProcessInjectionTarget once the application has started. They have to
+     * process the new injection target of a redefined bean too, e.g. the one of resteasy-cdi.
+     */
+    @OnClassLoadEvent(classNameRegexp = "org.jboss.weld.manager.BeanManagerImpl")
+    public static void keepInjectionTargetObservers(CtClass ctClass, ClassPool classPool) throws NotFoundException, CannotCompileException {
+        if (!HaCdiCommons.isJakarta(classPool)) {
+            return;
+        }
+        ctClass.getDeclaredMethod("cleanupAfterBoot").instrument(new ExprEditor() {
+            @Override
+            public void edit(MethodCall m) throws CannotCompileException {
+                if (m.getMethodName().equals("getBooleanProperty")) {
+                    m.replace("{ if ($1 == org.jboss.weld.config.ConfigurationKey.ALLOW_OPTIMIZED_CLEANUP) { $_ = Boolean.FALSE; }"
+                            + " else { $_ = $proceed($$); } }");
+                }
+            }
+        });
+        LOGGER.debug("BeanManagerImpl.cleanupAfterBoot patched");
     }
 }
