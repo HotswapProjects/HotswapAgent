@@ -19,6 +19,7 @@
 package org.hotswap.agent.plugin.jbossmodules;
 
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 import java.io.ByteArrayInputStream;
@@ -29,6 +30,7 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 
@@ -56,6 +58,22 @@ public class ReleaseFinishedTaskTest {
                 Thread.sleep(20);
             }
             assertNull("the class loader of the application is in use", application.get());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void periodicTaskIsExecutedAgain() throws Exception {
+        assumeTrue("JBoss Threads needs Java 17", Runtime.version().feature() >= 17);
+        ScheduledExecutorService executor = (ScheduledExecutorService) newPatchedExecutor();
+        try {
+            CountDownLatch fixedRate = new CountDownLatch(3);
+            CountDownLatch fixedDelay = new CountDownLatch(3);
+            executor.scheduleAtFixedRate(fixedRate::countDown, 0, 10, TimeUnit.MILLISECONDS);
+            executor.scheduleWithFixedDelay(fixedDelay::countDown, 0, 10, TimeUnit.MILLISECONDS);
+            assertTrue("fixed rate", fixedRate.await(10, TimeUnit.SECONDS));
+            assertTrue("fixed delay", fixedDelay.await(10, TimeUnit.SECONDS));
         } finally {
             executor.shutdownNow();
         }

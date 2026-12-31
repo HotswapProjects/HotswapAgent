@@ -20,4 +20,5 @@ Plugin is initialized when `loadModule` of `org.jboss.modules.ModuleLoader'` is 
 `unloadModule` is called.
 
 A worker thread of JBoss Threads (`EnhancedQueueExecutor`) keeps its first task, and with it the class loader of an
-undeployed application. The plugin clears the finished task, so that the JVM can unload the application.
+undeployed application. The plugin clears the finished task, so that the JVM can unload the application. The task
+of a periodic job is executed again, it is kept.
