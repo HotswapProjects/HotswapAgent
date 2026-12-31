@@ -14,6 +14,7 @@
 
     <properties>
         <org.jboss.modules.version>1.10.1.Final</org.jboss.modules.version>
+        <org.jboss.threads.version>3.9.2</org.jboss.threads.version>
     </properties>
 
     <dependencies>
@@ -33,6 +34,13 @@
         <dependency>
             <groupId>junit</groupId>
             <artifactId>junit</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.jboss.threads</groupId>
+            <artifactId>jboss-threads</artifactId>
+            <version>${org.jboss.threads.version}</version>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>
