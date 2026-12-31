@@ -220,6 +220,8 @@ public class WeldJakartaPluginTest {
 
         Object proxy = proxyHosting.proxy;
         String hello2 = (String) ReflectionHelper.invoke(proxy, ProxyHello1.class, "hello2", new Class[]{}, null);
+        // the proxy class was generated again, it does not just inherit the method
+        proxy.getClass().getDeclaredMethod("hello2");
         assertEquals("ProxyHello2.hello2()", hello2);
 
         // return configuration

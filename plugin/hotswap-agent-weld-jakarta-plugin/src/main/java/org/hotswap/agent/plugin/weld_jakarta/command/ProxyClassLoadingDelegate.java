@@ -48,11 +48,11 @@ public class ProxyClassLoadingDelegate {
         MAGIC_IN_PROGRESS.remove();
     }
 
-    public static Class<?> loadClass(final ClassLoader classLoader, final String className) throws ClassNotFoundException {
+    public static Class<?> loadClass(ProxyServices proxyServices, Class<?> originalClass, String className) throws ClassNotFoundException {
         if (MAGIC_IN_PROGRESS.get()) {
             throw new ClassNotFoundException("HotswapAgent");
         }
-        return classLoader.loadClass(className);
+        return proxyServices.loadClass(originalClass, className);
     }
 
     public static Class<?> toClassWeld(Object proxyFactory, ClassFile ct, Class<?> originalClass, ProxyServices proxyServices, ProtectionDomain domain) {
