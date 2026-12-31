@@ -131,6 +131,10 @@ public class ResteasyRegistryJakartaPlugin {
         }
         if (AnnotationHelper.hasAnnotation(original, PATH_ANNOTATION)
                 || AnnotationHelper.hasAnnotation(clazz, PATH_ANNOTATION)) {
+            if (!isClassOfApplication(original)) {
+                LOGGER.trace("{} is not a class of this application, {}", original, appClassLoader);
+                return;
+            }
             if(LOGGER.isLevelEnabled(Level.TRACE)) {
                 LOGGER.trace("Reload @Path annotated class {}", clazz.getName());
             }
@@ -152,6 +156,20 @@ public class ResteasyRegistryJakartaPlugin {
     // but they are not resources: registered, they would be called instead of the EJB or bean.
     private static boolean isGeneratedClass(String className) {
         return className.contains("$$$view") || className.contains("_$$_");
+    }
+
+    // The transformer of each plugin instance is called for the classes of all applications. A class of another
+    // application, e.g. another WAR of the same EAR, must not be registered here, not even in place of a class of the
+    // same name. A class shared by several applications is reloaded in each of them.
+    private boolean isClassOfApplication(Class<?> original) {
+        if (original.getClassLoader() == appClassLoader) {
+            return true;
+        }
+        try {
+            return Class.forName(original.getName(), false, appClassLoader) == original;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return false;
+        }
     }
 
     private void refreshClass(ClassLoader classLoader, String name, Class<?> original, int timeout) {
