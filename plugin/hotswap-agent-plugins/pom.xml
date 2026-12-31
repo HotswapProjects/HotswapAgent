@@ -187,6 +187,12 @@
 
         <dependency>
             <groupId>org.hotswapagent</groupId>
+            <artifactId>hotswap-agent-resteasy-registry-jakarta-plugin</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.hotswapagent</groupId>
             <artifactId>hotswap-agent-deltaspike-plugin</artifactId>
             <version>${project.version}</version>
         </dependency>

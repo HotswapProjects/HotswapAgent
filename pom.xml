@@ -41,6 +41,7 @@
         <module>plugin/hotswap-agent-weld-jakarta-plugin</module>
         <module>plugin/hotswap-agent-jbossmodules-plugin</module>
         <module>plugin/hotswap-agent-resteasy-registry-plugin</module>
+        <module>plugin/hotswap-agent-resteasy-registry-jakarta-plugin</module>
         <module>plugin/hotswap-agent-deltaspike-plugin</module>
         <module>plugin/hotswap-agent-deltaspike-jakarta-plugin</module>
         <module>plugin/hotswap-agent-wildfly-el-plugin</module>

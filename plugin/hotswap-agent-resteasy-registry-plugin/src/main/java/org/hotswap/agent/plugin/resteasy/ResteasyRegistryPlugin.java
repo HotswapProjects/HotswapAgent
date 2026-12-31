@@ -74,6 +74,9 @@ public class ResteasyRegistryPlugin {
      */
     @OnClassLoadEvent(classNameRegexp = "org.jboss.resteasy.core.ResourceMethodRegistry")
     public static void patchResourceMethodRegistry(CtClass ctClass, ClassPool classPool) {
+        if (classPool.getOrNull(PATH_ANNOTATION) == null) {
+            return; // jakarta.ws.rs, see ResteasyRegistryJakartaPlugin
+        }
         try {
             // Make ResourceMethodRegistry root nodes readable
             ctClass.getField("rootNode").setModifiers(AccessFlag.PUBLIC);
@@ -90,6 +93,9 @@ public class ResteasyRegistryPlugin {
      */
     @OnClassLoadEvent(classNameRegexp = "org.jboss.resteasy.plugins.server.servlet.FilterDispatcher")
     public static void patchFilterDispatcher(CtClass ctClass, ClassPool classPool) {
+        if (classPool.getOrNull(PATH_ANNOTATION) == null) {
+            return; // jakarta.ws.rs, see ResteasyRegistryJakartaPlugin
+        }
         try{
             CtMethod init = ctClass.getDeclaredMethod("init");
             init.insertAfter(""//
@@ -108,6 +114,9 @@ public class ResteasyRegistryPlugin {
 
     @OnClassLoadEvent(classNameRegexp = "org.jboss.resteasy.plugins.server.servlet.HttpServletDispatcher")
     public static void patchServletDispatcher(CtClass ctClass, ClassPool classPool){
+        if (classPool.getOrNull(PATH_ANNOTATION) == null) {
+            return; // jakarta.ws.rs, see ResteasyRegistryJakartaPlugin
+        }
         try{
             CtMethod init = ctClass.getDeclaredMethod("init");
 
