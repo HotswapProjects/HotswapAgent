@@ -36,6 +36,7 @@ import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.logging.AgentLogger.Level;
 import org.jboss.resteasy.spi.ResourceInvoker;
 import org.jboss.resteasy.core.ResourceMethodRegistry;
+import org.jboss.resteasy.core.registry.ClassExpression;
 import org.jboss.resteasy.core.registry.RootClassNode;
 import org.jboss.resteasy.core.registry.RootNode;
 import org.jboss.resteasy.plugins.server.resourcefactory.POJOResourceFactory;
@@ -96,7 +97,13 @@ public class RefreshRegistryCommand extends MergeableCommand {
             // Several classes redefined at once are reloaded by a command each, in their own threads. The registry is
             // not thread safe.
             synchronized (registry) {
-                reload(registry);
+                try {
+                    reload(registry);
+                } finally {
+                    if (registry instanceof ResourceMethodRegistry) {
+                        clearMatchCaches((ResourceMethodRegistry) registry);
+                    }
+                }
             }
         } catch (Exception e) {
             LOGGER.error("Could not reload rest class {}", e, className);
@@ -291,6 +298,36 @@ public class RefreshRegistryCommand extends MergeableCommand {
         }
 
         return null;
+    }
+
+    /**
+     * RESTEasy caches which method matched a request and does not forget it with the registration of the method. The
+     * cache is dropped only with the last resource of a class path, not if another class has the same @Path: a removed
+     * method would still be called, and a changed one with the parameters it had before.
+     */
+    private void clearMatchCaches(ResourceMethodRegistry rm) {
+        try {
+            if (rm.isWiderMatching()) {
+                clearMatchCache(get(rm, "rootNode"));
+            } else {
+                Map<?, ?> bounded = (Map<?, ?>) getField(RootClassNode.class, get(rm, "root"), "bounded");
+                for (Object expression : bounded.values()) {
+                    clearMatchCache(((ClassExpression) expression).getRoot());
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.debug("Unable to clear the match cache of {}", e, rm);
+        }
+    }
+
+    private static void clearMatchCache(RootNode rootNode) throws Exception {
+        ((Map<?, ?>) getField(RootNode.class, rootNode, "cache")).clear();
+    }
+
+    private static Object getField(Class<?> declaringClass, Object object, String name) throws Exception {
+        Field field = declaringClass.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(object);
     }
 
     private void removeRegistration(ResourceMethodRegistry rm, String path, Method method) {

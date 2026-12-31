@@ -20,6 +20,7 @@ package org.hotswap.agent.plugin.resteasy_jakarta;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -46,6 +47,7 @@ import org.hotswap.agent.javassist.LoaderClassPath;
 import org.hotswap.agent.javassist.bytecode.AnnotationsAttribute;
 import org.jboss.resteasy.spi.ResourceInvoker;
 import org.jboss.resteasy.core.ResourceMethodRegistry;
+import org.jboss.resteasy.mock.MockHttpRequest;
 import org.jboss.resteasy.plugins.server.resourcefactory.POJOResourceFactory;
 import org.jboss.resteasy.plugins.spring.SpringResourceFactory;
 import org.jboss.resteasy.plugins.server.resourcefactory.SingletonResource;
@@ -152,6 +154,24 @@ public class RefreshRegistryCommandTest {
         @GET
         public String get() {
             return "twice";
+        }
+    }
+
+    @Path("/shared")
+    public static class SharedPathResource {
+        @GET
+        @Path("/first")
+        public String get() {
+            return "first";
+        }
+    }
+
+    @Path("/shared")
+    public static class OtherSharedPathResource {
+        @GET
+        @Path("/second")
+        public String get() {
+            return "second";
         }
     }
 
@@ -435,6 +455,28 @@ public class RefreshRegistryCommandTest {
         }
 
         assertEquals(Collections.emptyList(), missing);
+    }
+
+    /**
+     * RESTEasy caches the matched method of a request. The cache survives the removal of a resource if another class has
+     * the same path.
+     */
+    @Test
+    public void matchedMethodIsNotCachedAfterReload() throws Exception {
+        for (boolean widerMatching : new boolean[] { false, true }) {
+            ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
+            registry.setWiderMatching(widerMatching);
+            registry.addPerRequestResource(SharedPathResource.class);
+            registry.addPerRequestResource(OtherSharedPathResource.class);
+            ResourceInvoker old = registry.getResourceInvoker(MockHttpRequest.get("/shared/first"));
+            assertSame(old, registry.getResourceInvoker(MockHttpRequest.get("/shared/first")));
+
+            refresh(registry, SharedPathResource.class);
+
+            ResourceInvoker reloaded = registry.getResourceInvoker(MockHttpRequest.get("/shared/first"));
+            assertNotSame(old, reloaded);
+            assertSame(registry.getBounded().get("/shared/first").get(0), reloaded);
+        }
     }
 
     private static void refresh(Registry registry, Class<?> resourceClass) {
