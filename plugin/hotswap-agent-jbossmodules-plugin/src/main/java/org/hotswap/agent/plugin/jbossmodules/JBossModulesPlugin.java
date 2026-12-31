@@ -25,6 +25,8 @@ import org.hotswap.agent.config.PluginConfiguration;
 import org.hotswap.agent.javassist.CannotCompileException;
 import org.hotswap.agent.javassist.ClassPool;
 import org.hotswap.agent.javassist.CtClass;
+import org.hotswap.agent.javassist.CtField;
+import org.hotswap.agent.javassist.Modifier;
 import org.hotswap.agent.javassist.NotFoundException;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.util.PluginManagerInvoker;
@@ -86,5 +88,24 @@ public class JBossModulesPlugin {
         }
 
         LOGGER.debug("Class 'org.jboss.modules.Module' patched.");
+    }
+
+    /**
+     * A worker thread keeps the task it was started with in a local variable (ThreadBody.run()) until it ends, and with it
+     * the class loader of an application, also after the application was undeployed.
+     */
+    @OnClassLoadEvent(classNameRegexp = "org.jboss.threads.EnhancedQueueExecutor\\$Task")
+    public static void releaseFinishedTask(CtClass ctClass) throws CannotCompileException {
+        try {
+            StringBuilder release = new StringBuilder("{");
+            for (String name : new String[] { "delegate", "contextClassLoader", "context" }) {
+                CtField field = ctClass.getDeclaredField(name);
+                field.setModifiers(field.getModifiers() & ~Modifier.FINAL);
+                release.append("this.").append(name).append(" = null;");
+            }
+            ctClass.getDeclaredMethod("run").insertAfter(release.append("}").toString(), true);
+        } catch (NotFoundException e) {
+            LOGGER.debug("Finished tasks of EnhancedQueueExecutor are not released, unknown version of JBoss Threads.", e);
+        }
     }
 }

@@ -18,3 +18,6 @@ Setup extraClasspath property in hotswap-agent.properties.
 #### Implementation notes:
 Plugin is initialized when `loadModule` of `org.jboss.modules.ModuleLoader'` is called. Plugin is unload when
 `unloadModule` is called.
+
+A worker thread of JBoss Threads (`EnhancedQueueExecutor`) keeps its first task, and with it the class loader of an
+undeployed application. The plugin clears the finished task, so that the JVM can unload the application.
