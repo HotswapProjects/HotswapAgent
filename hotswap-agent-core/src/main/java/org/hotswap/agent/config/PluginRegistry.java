@@ -155,11 +155,16 @@ public class PluginRegistry {
      *
      * @param pluginClass    class of plugin to instantiate
      * @param appClassLoader target application classloader
-     * @return the new plugin instance or null if plugin is disabled.
+     * @return the new plugin instance or null if plugin is disabled or the classloader was discarded.
      */
     public Object initializePlugin(String pluginClass, ClassLoader appClassLoader) {
         if (appClassLoader == null)
             throw new IllegalArgumentException("Cannot initialize plugin '" + pluginClass + "', appClassLoader is null.");
+
+        if (pluginManager.isDiscarded(appClassLoader)) {
+            LOGGER.debug("Plugin {} not initialized in discarded classloader {}.", pluginClass, appClassLoader);
+            return null;
+        }
 
         // ensure classloader initialized
         pluginManager.initClassLoader(appClassLoader);

@@ -70,7 +70,7 @@ public class JBossModulesPlugin {
                 );
             ctClass.getDeclaredMethod("unloadModuleLocal", new CtClass[]{classPool.get(String.class.getName()), classPool.get("org.jboss.modules.Module")}).insertBefore(
                         "if(!$1.matches(\"" + SKIP_MODULES_REGEXP + "\")) {" +
-                            PluginManagerInvoker.buildCallCloseClassLoader("$2.getClassLoaderPrivate()") +
+                            PluginManagerInvoker.buildCallDiscardClassLoader("$2.getClassLoaderPrivate()") +
                         "}"
                     );
         } catch (NotFoundException e) {
@@ -82,7 +82,7 @@ public class JBossModulesPlugin {
                     );
             ctClass.getDeclaredMethod("unloadModuleLocal", new CtClass[]{classPool.get("org.jboss.modules.Module")}).insertBefore(
                         "if(!$1.getIdentifier().getName().matches(\"" + SKIP_MODULES_REGEXP + "\")) {" +
-                            PluginManagerInvoker.buildCallCloseClassLoader("$1.getClassLoaderPrivate()") +
+                            PluginManagerInvoker.buildCallDiscardClassLoader("$1.getClassLoaderPrivate()") +
                         "}"
                     );
 

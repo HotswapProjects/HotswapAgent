@@ -28,6 +28,7 @@ import java.util.Collections;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 
@@ -116,6 +117,30 @@ public class HotswapTransformerTest {
             // the other transformers keep the bytes
             return result != null ? result : classfileBuffer;
         }
+    }
+
+    /**
+     * A debugger redefines all classes of a name, also those of an undeployed application which is still in memory. Plugins
+     * must not see them, they would be initialized in its class loader again.
+     */
+    @Test
+    public void classOfClosedClassLoaderIsNotTransformedWhenRedefined() throws Exception {
+        HotswapTransformer hotswapTransformer = new HotswapTransformer();
+        ClassLoader classLoader = new URLClassLoader(new URL[0], null);
+        hotswapTransformer.seenClassLoaders.put(classLoader, true);
+        // registered for all class loaders, as the static methods of a plugin are
+        hotswapTransformer.registerTransformer(null, "test.Redefined", new TestTransformer(TRANSFORMED));
+        assertArrayEquals(TRANSFORMED, redefine(hotswapTransformer, classLoader));
+
+        hotswapTransformer.closeClassLoader(classLoader);
+        assertNull(redefine(hotswapTransformer, classLoader));
+
+        hotswapTransformer.openClassLoader(classLoader);
+        assertArrayEquals(TRANSFORMED, redefine(hotswapTransformer, classLoader));
+    }
+
+    private static byte[] redefine(HotswapTransformer hotswapTransformer, ClassLoader classLoader) throws Exception {
+        return hotswapTransformer.transform(classLoader, "test.Redefined", HotswapTransformerTest.class, null, ORIGINAL);
     }
 
     /**
