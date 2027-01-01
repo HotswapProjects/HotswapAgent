@@ -22,6 +22,7 @@ import java.lang.reflect.Constructor;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -119,6 +120,51 @@ public class HotswapAgentManagementTest {
 
     private CompositeData[] history(long since) throws Exception {
         return (CompositeData[]) server.invoke(name, "getReloads", new Object[]{since}, new String[]{"long"});
+    }
+
+    @Test
+    public void staticFieldPolicyOverridesAreGlobalAndReversible() throws Exception {
+        Files.write(folder.newFile("hotswap-agent.properties").toPath(), Arrays.asList(
+                "classInit.staticFields=changed",
+                "classInit.staticFields.all=app.*, other.Cache, app.Cache",
+                "classInit.staticFields.new=app.state.*, app.Cache, broken**",
+                "classInit.staticFields.changed=app.state.C*"));
+        try (URLClassLoader child = new URLClassLoader(new URL[]{folder.getRoot().toURI().toURL()}, null);
+             URLClassLoader other = new URLClassLoader(new URL[0], null)) {
+            manager.classLoaderConfigurations.put(child, new PluginConfiguration(null, child, false));
+            assertEquals("changed", manager.getStaticFieldPolicy(child, "unrelated.A"));
+            assertEquals("all", manager.getStaticFieldPolicy(child, "other.Cache"));
+            assertEquals("all", manager.getStaticFieldPolicy(child, "app.A"));
+            assertEquals("new", manager.getStaticFieldPolicy(child, "app.Cache"));
+            assertEquals("new", manager.getStaticFieldPolicy(child, "app.state.A"));
+            assertEquals("changed", manager.getStaticFieldPolicy(child, "app.state.Cache$Inner"));
+            assertNull(manager.getStaticFieldPolicy(other, "app.Cache"));
+
+            String[] signature = {"java.lang.String", "java.lang.String"};
+            server.invoke(name, "setStaticFieldPolicy", new Object[]{"app.*", "changed"}, signature);
+            assertEquals("changed", manager.getStaticFieldPolicy(child, "app.Cache"));
+            server.invoke(name, "setStaticFieldPolicy", new Object[]{"app.Cache", "all"}, signature);
+            assertEquals("all", manager.getStaticFieldPolicy(other, "app.Cache"));
+            server.invoke(name, "setStaticFieldPolicy", new Object[]{"app.Cache", "new"}, signature);
+            assertEquals("new", manager.getStaticFieldPolicy(child, "app.Cache"));
+            server.invoke(name, "clearStaticFieldPolicy", new Object[]{"app.Cache"}, new String[]{"java.lang.String"});
+            assertEquals("changed", manager.getStaticFieldPolicy(child, "app.Cache"));
+            server.invoke(name, "clearStaticFieldPolicy", new Object[]{"app.*"}, new String[]{"java.lang.String"});
+            assertEquals("new", manager.getStaticFieldPolicy(child, "app.Cache"));
+            assertNull(manager.getStaticFieldPolicy(other, "app.Cache"));
+        }
+    }
+
+    @Test
+    public void invalidOverridesDoNotReplaceAnExistingPolicy() {
+        HotswapAgentMXBean bean = new HotswapAgentManagement(manager);
+        bean.setStaticFieldPolicy("app.*", "new");
+        for (String pattern : new String[] { null, "", " ", "app..Cache", "app.*.Cache", "app.A,app.B" }) {
+            assertThrows(IllegalArgumentException.class, () -> bean.setStaticFieldPolicy(pattern, "all"));
+            assertThrows(IllegalArgumentException.class, () -> bean.clearStaticFieldPolicy(pattern));
+        }
+        assertThrows(IllegalArgumentException.class, () -> bean.setStaticFieldPolicy("app.*", "invalid"));
+        assertEquals("new", manager.getStaticFieldPolicy(null, "app.A"));
     }
 
     @Test

@@ -308,6 +308,30 @@ public class PluginManager {
         return scheduler;
     }
 
+    private final StaticFieldPolicy staticFieldOverrides = new StaticFieldPolicy();
+
+    public void setStaticFieldPolicy(String classPattern, String mode) {
+        staticFieldOverrides.set(classPattern, mode);
+    }
+
+    public void clearStaticFieldPolicy(String classPattern) {
+        staticFieldOverrides.clear(classPattern);
+    }
+
+    /** Resolve the policy before ClassInitPlugin generates the replacement initializer. */
+    public String getStaticFieldPolicy(ClassLoader loader, String className) {
+        String override = staticFieldOverrides.match(className);
+        if (override != null) {
+            return override;
+        }
+        PluginConfiguration config = getPluginConfiguration(loader);
+        if (config == null) {
+            return null;
+        }
+        String mode = config.staticFieldPolicy.match(className);
+        return mode != null ? mode : config.getProperty("classInit.staticFields");
+    }
+
     private final ReloadTracker reloadTracker = new ReloadTracker();
 
     /**

@@ -97,6 +97,33 @@ Fields computed from a reinitialized field keep their values as well, the messag
 The change is recognized in classes loaded from a directory after the agent was started, and in other classes since their
 second redefinition. A change in a method called by the initializer is not recognized.
 
+#### Choosing a policy per class
+
+To reset a cache on every reload and rerun changed initializers in a configuration package, put these rules
+in `hotswap-agent.properties`:
+
+```properties
+classInit.staticFields=new
+classInit.staticFields.changed=com.example.config.*
+classInit.staticFields.all=com.example.Cache,com.example.Registry
+classInit.staticFields.new=com.example.config.SessionState
+```
+
+Each list accepts comma-separated binary class names (such as `com.example.Outer$Inner`) and prefixes ending
+in `*`. A prefix matches subpackages and nested classes too. An exact name wins, then the longest matching
+prefix, then `classInit.staticFields` (default `new`). If the same pattern occurs in multiple lists, the agent
+logs a warning and uses the first match in the order `new`, `changed`, `all`.
+
+To change the policy at runtime, invoke `setStaticFieldPolicy("com.example.Cache", "changed")` on
+`org.hotswap.agent:type=HotswapAgent` **before** compiling or saving the class. The override applies across
+class loaders until you call `clearStaticFieldPolicy("com.example.Cache")` or restart the JVM. Setting the
+same pattern replaces its mode. Matching JMX overrides take precedence over all file rules and use the same
+exact-name and longest-prefix order. Clearing removes only the supplied pattern.
+
+The agent selects the mode when it transforms each class. Changing a rule does not run an initializer or
+alter a pending initialization. The reload report records the selected mode in `staticFields.mode` when
+it reports static field changes.
+
 #### Implementation notes:
 Content of '<clinit>' method is copied to '$$ha$clinit'. Assignment to surviving members are removed using javassist.
 '$$ha$clinit' method is called after class is redefined in JVM: when JBR reports the redefinition finished, otherwise

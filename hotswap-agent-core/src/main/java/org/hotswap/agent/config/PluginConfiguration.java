@@ -64,6 +64,7 @@ public class PluginConfiguration {
 
     Properties properties = new HotswapProperties();
     private Set<String> fileKeys;
+    final StaticFieldPolicy staticFieldPolicy;
 
     // if the property is not defined in this classloader, look for parent classloader and it's configuration
     PluginConfiguration parent;
@@ -94,6 +95,7 @@ public class PluginConfiguration {
         this.classLoader = classLoader;
 
         loadConfigurationFile();
+        staticFieldPolicy = StaticFieldPolicy.configured(this);
         if (init) {
             init();
         }
@@ -132,7 +134,8 @@ public class PluginConfiguration {
             "LOGGER", "LOGGER_DATETIME_FORMAT", "LOG_TO_CONSOLE", "LOGFILE", "LOGFILE.append", "disabledPlugins", "pluginPackages",
             INCLUDED_CLASS_LOADERS_KEY, EXCLUDED_CLASS_LOADERS_KEY, "extraClasspath", "watchResources", "webappDir",
             "autoHotswap", "autoHotswap.port", "autoHotswap.skipUnchangedClasses", "skipUnchangedResources",
-            "classInit.staticFields", "spring.basePackagePrefix", "osgiEquinox.debugMode",
+            "classInit.staticFields", "classInit.staticFields.new", "classInit.staticFields.changed", "classInit.staticFields.all",
+            "spring.basePackagePrefix", "osgiEquinox.debugMode",
             "owb.beanReloadStrategy", "owb.waitOnCreate", "owb.waitOnRedefine", "weld.beanReloadStrategy",
             "deltaspike.waitOnRedefine", "vaadin.watched-packages", "vaadin.liveReloadQuietTime");
 

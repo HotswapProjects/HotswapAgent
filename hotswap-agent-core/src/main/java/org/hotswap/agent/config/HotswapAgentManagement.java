@@ -100,6 +100,16 @@ final class HotswapAgentManagement implements HotswapAgentMXBean {
     }
 
     @Override
+    public void setStaticFieldPolicy(String classPattern, String mode) {
+        manager.setStaticFieldPolicy(classPattern, mode);
+    }
+
+    @Override
+    public void clearStaticFieldPolicy(String classPattern) {
+        manager.clearStaticFieldPolicy(classPattern);
+    }
+
+    @Override
     public ReloadReport getLastReload() {
         return manager.getReloadTracker().getLast();
     }

@@ -36,7 +36,6 @@ import org.hotswap.agent.annotation.LoadEvent;
 import org.hotswap.agent.annotation.OnClassLoadEvent;
 import org.hotswap.agent.annotation.Plugin;
 import org.hotswap.agent.command.Command;
-import org.hotswap.agent.config.PluginConfiguration;
 import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.javassist.CannotCompileException;
 import org.hotswap.agent.javassist.CtClass;
@@ -129,10 +128,11 @@ public class ClassInitPlugin {
         Difference difference = changed && change.getBefore() != null && change.getAfter() != null
                 ? compare(change, ctClass, originalClass, enumReordered) : null;
 
+        final StaticFields mode = staticFields(classLoader, className);
         CtConstructor clinit = ctClass.getClassInitializer();
 
         if (clinit == null) {
-            Report report = report(className, staticFields(classLoader), difference, Collections.<String>emptySet(),
+            Report report = report(className, mode, difference, Collections.<String>emptySet(),
                     Collections.<String>emptySet());
             if (changed) {
                 schedule(new InitCommand(classLoader, originalClass, StaticFields.NEW, false, change, report));
@@ -146,7 +146,6 @@ public class ClassInitPlugin {
         haClinit.setModifiers(Modifier.PUBLIC | Modifier.STATIC);
         ctClass.addConstructor(haClinit);
 
-        final StaticFields mode = staticFields(classLoader);
         final boolean all = mode == StaticFields.ALL;
         // all runs also the code which writes no field
         final boolean reinitializeStatics[] = new boolean[] { all };
@@ -352,9 +351,8 @@ public class ClassInitPlugin {
         return difference;
     }
 
-    private static StaticFields staticFields(ClassLoader classLoader) {
-        PluginConfiguration configuration = PluginManager.getInstance().getPluginConfiguration(classLoader);
-        String value = configuration != null ? configuration.getProperty(STATIC_FIELDS_PROPERTY) : null;
+    private static StaticFields staticFields(ClassLoader classLoader, String className) {
+        String value = PluginManager.getInstance().getStaticFieldPolicy(classLoader, className);
         if (value == null || value.trim().isEmpty()) {
             return StaticFields.NEW;
         }

@@ -18,6 +18,7 @@
  */
 package org.hotswap.agent;
 
+import org.hotswap.agent.config.PluginManager;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -64,7 +65,7 @@ public class HotswapAgentTest {
     @Test
     public void registersOnlyAfterThePlatformServerExists() throws Exception {
         String output = runAgent(ManagementMain.class, false, "-Dhotswapagent.disablePlugin=Spring",
-                "-DdisabledPlugins=Hibernate, spring");
+                "-DdisabledPlugins=Hibernate, spring", "-DclassInit.staticFields.changed=app.*");
         assertTrue(output, output.contains("management ready"));
     }
 
@@ -144,6 +145,13 @@ public class HotswapAgentTest {
                         : loader.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(loader));
                 TabularData config = (TabularData) configs.get(new Object[]{key}).get("value");
                 assertEquals("Hibernate,Spring,Tomcat", config.get(new Object[]{"disabledPlugins"}).get("value"));
+                assertEquals("app.*", config.get(new Object[]{"classInit.staticFields.changed"}).get("value"));
+                PluginManager manager = PluginManager.getInstance();
+                platform.invoke(name, "setStaticFieldPolicy", new Object[]{"app.Cache", "all"},
+                        new String[]{"java.lang.String", "java.lang.String"});
+                assertEquals("all", manager.getStaticFieldPolicy(loader, "app.Cache"));
+                platform.invoke(name, "clearStaticFieldPolicy", new Object[]{"app.Cache"}, new String[]{"java.lang.String"});
+                assertEquals("changed", manager.getStaticFieldPolicy(loader, "app.Cache"));
             }
             System.out.println("management ready");
         }
