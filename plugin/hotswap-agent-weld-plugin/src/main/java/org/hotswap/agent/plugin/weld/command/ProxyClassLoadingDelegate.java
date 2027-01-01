@@ -49,10 +49,14 @@ public class ProxyClassLoadingDelegate {
     }
 
     public static Class<?> loadClass(final ClassLoader classLoader, final String className) throws ClassNotFoundException {
+        checkProxyLookup();
+        return classLoader.loadClass(className);
+    }
+
+    public static void checkProxyLookup() throws ClassNotFoundException {
         if (MAGIC_IN_PROGRESS.get()) {
             throw new ClassNotFoundException("HotswapAgent");
         }
-        return classLoader.loadClass(className);
     }
 
     public static Class<?> toClassWeld2(ClassFile ct, ClassLoader loader, ProtectionDomain domain) throws ClassNotFoundException {
