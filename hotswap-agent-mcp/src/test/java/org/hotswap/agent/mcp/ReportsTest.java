@@ -55,6 +55,34 @@ public class ReportsTest {
     }
 
     @Test
+    public void keepsAllRejectionsWhenEarlierReportsAreSmall() {
+        List<Object> history = new ArrayList<>();
+        for (int i = 1; i < 20; i++) {
+            history.add(Map.of("id", i, "classes", List.of(Map.of("status", "REDEFINED"))));
+        }
+        List<?> rejected = Collections.nCopies(10, Map.of("status", "REJECTED"));
+        history.add(Map.of("id", 20, "classes", rejected));
+
+        List<Map<String, Object>> reports = Reports.shorten(history, null);
+        assertEquals(1, reports.get(0).get("id"));
+        assertEquals(20, reports.get(19).get("id"));
+        assertEquals(rejected, reports.get(19).get("classes"));
+        assertNull(reports.get(19).get("omittedClasses"));
+    }
+
+    @Test
+    public void redistributesUnusedSpaceAfterFilteringIndependentlyOfMessages() {
+        List<?> matches = Collections.nCopies(100, Map.of("className", "app.Match"));
+        List<?> others = Collections.nCopies(100, Map.of("className", "app.Other"));
+        List<?> history = List.of(Map.of("classes", matches), Map.of("classes", others, "messages", others));
+        List<Map<String, Object>> reports = Reports.shorten(history, "Match");
+        assertEquals(Reports.MAX_ITEMS, ((List<?>) reports.get(0).get("classes")).size());
+        assertEquals(100 - Reports.MAX_ITEMS, reports.get(0).get("omittedClasses"));
+        assertEquals(List.of(), reports.get(1).get("classes"));
+        assertEquals(Reports.MAX_ITEMS, ((List<?>) reports.get(1).get("messages")).size());
+    }
+
+    @Test
     public void limitsItemsAcrossHistory() {
         List<String> names = Collections.nCopies(100, "field");
         Map<String, Object> entry = Map.of("staticFields", Map.of("notReinitialized", names));
@@ -62,6 +90,8 @@ public class ReportsTest {
         List<?> history = Collections.nCopies(20, Map.of("classes", items, "messages", items));
         List<Map<String, Object>> reports = Reports.shorten(history, null);
         for (String key : List.of("classes", "messages")) {
+            assertEquals(2, ((List<?>) reports.get(0).get(key)).size());
+            assertEquals(3, ((List<?>) reports.get(19).get(key)).size());
             assertEquals(Reports.MAX_ITEMS, reports.stream().mapToInt(r -> ((List<?>) r.get(key)).size()).sum());
         }
         Map<?, ?> fields = (Map<?, ?>) item(reports.get(0), 0).get("staticFields");

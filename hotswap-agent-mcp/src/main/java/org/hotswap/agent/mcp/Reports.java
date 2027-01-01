@@ -41,26 +41,41 @@ final class Reports {
      * @param className only the classes whose name contains it, null for all
      */
     static List<Map<String, Object>> shorten(List<?> reports, String className) {
-        int remaining = MAX_ITEMS;
         List<Map<String, Object>> result = new ArrayList<>();
         for (Object report : reports) {
-            int limit = remaining / (reports.size() - result.size());
-            remaining -= limit;
-            result.add(shorten(map(report), className, limit));
+            Map<String, Object> copy = new LinkedHashMap<>(map(report));
+            if (className != null) {
+                copy.put("classes", items(copy, "classes").stream()
+                        .filter(item -> String.valueOf(item.get("className")).contains(className)).toList());
+            }
+            result.add(copy);
         }
+        shorten(result, "classes", "omittedClasses", item -> hasProblem(item) ? 0 : 1);
+        shorten(result, "messages", "omittedMessages",
+                item -> "ERROR".equals(item.get("level")) ? 0 : "WARNING".equals(item.get("level")) ? 1 : 2);
         return result;
     }
 
-    private static Map<String, Object> shorten(Map<String, Object> report, String className, int limit) {
-        Map<String, Object> result = new LinkedHashMap<>(report);
-        List<Map<String, Object>> classes = items(report, "classes");
-        if (className != null) {
-            classes = classes.stream().filter(item -> String.valueOf(item.get("className")).contains(className)).toList();
+    // Give each nonempty report one more item per round, newest first. Keep the output oldest first.
+    private static void shorten(List<Map<String, Object>> reports, String name, String omittedName,
+                                Function<Map<String, Object>, Integer> order) {
+        int[] limits = new int[reports.size()];
+        int remaining = MAX_ITEMS;
+        boolean used;
+        do {
+            used = false;
+            for (int i = reports.size() - 1; i >= 0 && remaining > 0; i--) {
+                if (limits[i] < items(reports.get(i), name).size()) {
+                    limits[i]++;
+                    remaining--;
+                    used = true;
+                }
+            }
+        } while (used && remaining > 0);
+        for (int i = 0; i < reports.size(); i++) {
+            Map<String, Object> report = reports.get(i);
+            put(report, name, omittedName, items(report, name), limits[i], order);
         }
-        put(result, "classes", "omittedClasses", classes, limit, item -> hasProblem(item) ? 0 : 1);
-        put(result, "messages", "omittedMessages", items(report, "messages"), limit,
-                item -> "ERROR".equals(item.get("level")) ? 0 : "WARNING".equals(item.get("level")) ? 1 : 2);
-        return result;
     }
 
     /** Keep the items of the lowest order, the problems. */
