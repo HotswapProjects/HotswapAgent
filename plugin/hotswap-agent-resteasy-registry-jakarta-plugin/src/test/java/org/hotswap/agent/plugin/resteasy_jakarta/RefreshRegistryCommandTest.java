@@ -30,7 +30,9 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -392,6 +394,53 @@ public class RefreshRegistryCommandTest {
         assertEquals(2, factories.size());
         assertTrue(factories.contains(factory));
         assertTrue(factories.get(0) instanceof POJOResourceFactory || factories.get(1) instanceof POJOResourceFactory);
+    }
+
+    @Path("")
+    public static class EmptyPathResource {
+        @GET
+        public String root() {
+            return "root";
+        }
+
+        @GET
+        @Path("x")
+        public String child() {
+            return "x";
+        }
+    }
+
+    @Path("with space")
+    public static class EncodedResource {
+        @GET
+        public String get() {
+            return "encoded";
+        }
+    }
+
+    @Test
+    public void keepBasePathOfEmptyAndEncodedPaths() throws Exception {
+        for (boolean wider : new boolean[] { false, true }) {
+            for (String base : new String[] { "/v1", "/", "/v1/" }) {
+                for (Class<?> resource : new Class<?>[] { EmptyPathResource.class, EncodedResource.class }) {
+                    ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
+                    registry.setWiderMatching(wider);
+                    registry.addPerRequestResource(resource, base);
+                    Set<String> paths = new HashSet<>(registry.getBounded().keySet());
+                    if (paths.remove("/v1/")) {
+                        paths.add("/v1");
+                    }
+                    assertFalse(paths.isEmpty());
+                    for (int i = 0; i < 2; i++) {
+                        refresh(registry, resource);
+                        assertEquals(paths, registry.getBounded().keySet());
+                        for (String path : paths) {
+                            assertEquals(path, 1, resourceFactories(registry, path).size());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @Path("/plain")

@@ -28,6 +28,7 @@ import java.util.Map.Entry;
 
 import jakarta.servlet.ServletContext;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.core.UriBuilder;
 
 import org.hotswap.agent.command.MergeableCommand;
 import org.hotswap.agent.logging.AgentLogger;
@@ -216,14 +217,19 @@ public class RefreshRegistryCommand extends MergeableCommand {
     // Use the metadata saved at registration time. Annotations on the redefined class may already have changed.
     private static String getBasePath(String boundPath, ResourceLocator locator, ResourceFactory factory) {
         if (locator != null && locator.getFullpath() != null) {
-            String path = locator.getFullpath();
+            // RESTEasy appends the locator path with UriBuilder, which encodes e.g. spaces in the binding.
+            String path = UriBuilder.fromPath(locator.getFullpath()).toTemplate();
             if (boundPath.equals(path)) {
                 return null;
+            }
+            if (path.isEmpty()) {
+                return boundPath.length() > 1 && boundPath.endsWith("/")
+                        ? boundPath.substring(0, boundPath.length() - 1) : boundPath;
             }
             String suffix = path.startsWith("/") ? path : "/" + path;
             if (boundPath.endsWith(suffix)) {
                 String prefix = boundPath.substring(0, boundPath.length() - suffix.length());
-                return prefix.isEmpty() ? null : prefix;
+                return prefix.isEmpty() ? "/" : prefix;
             }
         }
         return getContext(factory);
