@@ -93,80 +93,88 @@ public class RefreshRegistryCommand extends MergeableCommand {
             if (registry == null) {
                 registry = servletContainerDispatcher.getDispatcher().getRegistry();
             }
-            // Keep how the resource was created, e.g. as a Spring bean by resteasy-spring. Registered again as
-            // a plain per-request resource, its dependencies would not be injected anymore.
-            List<ResourceFactory> resourceFactories = findResourceFactories(registry);
-
-            Class<?> c = classLoader.loadClass(className);
-            // without @Path anymore, removeRegistrations() would fail; its bindings are removed below
-            boolean rootResource = GetRestful.isRootResource(c);
-
-            //Does original actually represent the... original class????
-            if (original != null && GetRestful.isRootResource(original)) {
-                registry.removeRegistrations(original);
-            }
-
-            //Remove all matching registrations (between old and new class..)
-            if (rootResource) {
-                registry.removeRegistrations(c);
-            }
-
-            //Iterate over all known methods for this className
-            if (registry instanceof ResourceMethodRegistry) {
-                ResourceMethodRegistry rm = ResourceMethodRegistry.class.cast(registry);
-                Map<String, List<ResourceInvoker>> bounded = rm.getBounded();
-                for (Entry<String, List<ResourceInvoker>> e : bounded.entrySet()) {
-                    LOGGER.debug("Examining {}", e.getKey());
-                    for (ResourceInvoker r : e.getValue()) {
-                        if(LOGGER.isLevelEnabled(Level.DEBUG)){
-                            LOGGER.debug("Examining {} for method {} in class {}", e.getKey(), r.getMethod().getName(),
-                                    r.getMethod().getDeclaringClass());
-                        }
-                        if (isRegisteredFor(r)) {
-                            removeRegistration(rm, e.getKey(), r.getMethod());
-                        }
-                    }
-                }
-            }
-
-            //Add the new resource
-            if (!rootResource) {
-                // e.g. its @Path was removed
-                LOGGER.debug("{} is not a root resource anymore, it is not registered again", className);
-                return;
-            }
-            boolean perRequest = resourceFactories.isEmpty();
-            for (ResourceFactory resourceFactory : resourceFactories) {
-                if (resourceFactory instanceof POJOResourceFactory) {
-                    // its own class, which may implement or extend the reloaded class with @Path
-                    Class<?> resourceClass = resourceFactory.getScannableClass();
-                    if (resourceClass.getName().equals(className)) {
-                        perRequest = true;
-                    } else {
-                        LOGGER.debug("Registering {} again per request", resourceClass.getName());
-                        registry.addPerRequestResource(resourceClass);
-                    }
-                } else if (resourceFactory instanceof SingletonResource) {
-                    // the same instance, with the metadata of the redefined class (e.g. a new @Context field)
-                    LOGGER.debug("Registering the singleton {} again", className);
-                    Object singleton = resourceFactory.createResource(null, null, null);
-                    resourceFactory.unregistered();
-                    registry.addSingletonResource(singleton);
-                } else {
-                    // e.g. the context of a SpringResourceFactory set by a ResteasyRegistration of resteasy-spring;
-                    // the base path of other registrations is not known, as for a per-request resource
-                    LOGGER.debug("Registering {} again with {}", className, resourceFactory);
-                    resourceFactory.unregistered();
-                    registry.addResourceFactory(resourceFactory, getContext(resourceFactory));
-                }
-            }
-            if (perRequest) {
-                registry.addPerRequestResource(c);
+            // Several classes redefined at once are reloaded by a command each, in their own threads. The registry is
+            // not thread safe.
+            synchronized (registry) {
+                reload(registry);
             }
         } catch (Exception e) {
             LOGGER.error("Could not reload rest class {}", e, className);
         } finally {
             Thread.currentThread().setContextClassLoader(oldClassLoader);
+        }
+    }
+
+    private void reload(Registry registry) throws Exception {
+        // Keep how the resource was created, e.g. as a Spring bean by resteasy-spring. Registered again as
+        // a plain per-request resource, its dependencies would not be injected anymore.
+        List<ResourceFactory> resourceFactories = findResourceFactories(registry);
+
+        Class<?> c = classLoader.loadClass(className);
+        // without @Path anymore, removeRegistrations() would fail; its bindings are removed below
+        boolean rootResource = GetRestful.isRootResource(c);
+
+        //Does original actually represent the... original class????
+        if (original != null && GetRestful.isRootResource(original)) {
+            registry.removeRegistrations(original);
+        }
+
+        //Remove all matching registrations (between old and new class..)
+        if (rootResource) {
+            registry.removeRegistrations(c);
+        }
+
+        //Iterate over all known methods for this className
+        if (registry instanceof ResourceMethodRegistry) {
+            ResourceMethodRegistry rm = ResourceMethodRegistry.class.cast(registry);
+            Map<String, List<ResourceInvoker>> bounded = rm.getBounded();
+            for (Entry<String, List<ResourceInvoker>> e : bounded.entrySet()) {
+                LOGGER.debug("Examining {}", e.getKey());
+                for (ResourceInvoker r : e.getValue()) {
+                    if(LOGGER.isLevelEnabled(Level.DEBUG)){
+                        LOGGER.debug("Examining {} for method {} in class {}", e.getKey(), r.getMethod().getName(),
+                                r.getMethod().getDeclaringClass());
+                    }
+                    if (isRegisteredFor(r)) {
+                        removeRegistration(rm, e.getKey(), r.getMethod());
+                    }
+                }
+            }
+        }
+
+        //Add the new resource
+        if (!rootResource) {
+            // e.g. its @Path was removed
+            LOGGER.debug("{} is not a root resource anymore, it is not registered again", className);
+            return;
+        }
+        boolean perRequest = resourceFactories.isEmpty();
+        for (ResourceFactory resourceFactory : resourceFactories) {
+            if (resourceFactory instanceof POJOResourceFactory) {
+                // its own class, which may implement or extend the reloaded class with @Path
+                Class<?> resourceClass = resourceFactory.getScannableClass();
+                if (resourceClass.getName().equals(className)) {
+                    perRequest = true;
+                } else {
+                    LOGGER.debug("Registering {} again per request", resourceClass.getName());
+                    registry.addPerRequestResource(resourceClass);
+                }
+            } else if (resourceFactory instanceof SingletonResource) {
+                // the same instance, with the metadata of the redefined class (e.g. a new @Context field)
+                LOGGER.debug("Registering the singleton {} again", className);
+                Object singleton = resourceFactory.createResource(null, null, null);
+                resourceFactory.unregistered();
+                registry.addSingletonResource(singleton);
+            } else {
+                // e.g. the context of a SpringResourceFactory set by a ResteasyRegistration of resteasy-spring;
+                // the base path of other registrations is not known, as for a per-request resource
+                LOGGER.debug("Registering {} again with {}", className, resourceFactory);
+                resourceFactory.unregistered();
+                registry.addResourceFactory(resourceFactory, getContext(resourceFactory));
+            }
+        }
+        if (perRequest) {
+            registry.addPerRequestResource(c);
         }
     }
 

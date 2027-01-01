@@ -28,7 +28,13 @@ import java.io.PrintStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import javax.servlet.ServletContext;
 import javax.ws.rs.GET;
@@ -378,6 +384,57 @@ public class RefreshRegistryCommandTest {
         List<ResourceFactory> factories = resourceFactories(registry, "/plain");
         assertEquals(1, factories.size());
         assertTrue(factories.get(0) instanceof POJOResourceFactory);
+    }
+
+    /**
+     * Classes redefined at once are reloaded by a command each, in their own threads. The registry is not thread safe: a
+     * command failed with ConcurrentModificationException, and its resource was missing.
+     */
+    @Test
+    public void resourcesReloadedAtOnceStayRegistered() throws Exception {
+        Class<?>[] classes = { ManagedResource.class, PlainResource.class, SingletonResourceClass.class, BaseResource.class,
+                ContextResource.class, TwiceResource.class };
+        String[] paths = { "/managed", "/plain", "/singleton", "/base", "/context", "/twice" };
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        for (Class<?> c : classes) {
+            registry.addPerRequestResource(c);
+        }
+
+        // checked after each round, the next one would register a missing resource again
+        List<String> missing = new ArrayList<>();
+        CyclicBarrier barrier = new CyclicBarrier(classes.length, () -> {
+            for (String path : paths) {
+                try {
+                    int count = resourceFactories(registry, path).size();
+                    if (count != 1) {
+                        missing.add(path + " registered " + count + " times");
+                    }
+                } catch (Exception e) {
+                    missing.add(path + ": " + e);
+                }
+            }
+        });
+        ExecutorService executor = Executors.newFixedThreadPool(classes.length);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (Class<?> c : classes) {
+                futures.add(executor.submit(() -> {
+                    for (int i = 0; i < 200; i++) {
+                        barrier.await(10, TimeUnit.SECONDS);
+                        refresh(registry, c);
+                    }
+                    barrier.await(10, TimeUnit.SECONDS);
+                    return null;
+                }));
+            }
+            for (Future<?> future : futures) {
+                future.get(60, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertEquals(Collections.emptyList(), missing);
     }
 
     private static void refresh(Registry registry, Class<?> resourceClass) {
