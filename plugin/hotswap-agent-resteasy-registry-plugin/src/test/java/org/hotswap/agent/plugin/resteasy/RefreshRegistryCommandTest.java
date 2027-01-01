@@ -374,6 +374,63 @@ public class RefreshRegistryCommandTest {
         assertTrue(factories.get(0) instanceof POJOResourceFactory || factories.get(1) instanceof POJOResourceFactory);
     }
 
+    @Path("/plain")
+    public static class VersionedResource {
+        @GET
+        @Path("/m")
+        public String get() {
+            return "m";
+        }
+
+        @GET
+        @Path("other")
+        public String other() {
+            return "other";
+        }
+    }
+
+    @Test
+    public void keepEachBasePathOnceAcrossReloads() throws Exception {
+        for (boolean wider : new boolean[] { false, true }) {
+            ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
+            registry.setWiderMatching(wider);
+            registry.addPerRequestResource(VersionedResource.class, "/v1");
+            registry.addPerRequestResource(VersionedResource.class, "/v2");
+
+            refresh(registry, VersionedResource.class);
+            refresh(registry, VersionedResource.class);
+
+            for (String method : new String[] { "/plain/m", "/plain/other" }) {
+                assertTrue(resourceFactories(registry, method).isEmpty());
+                for (String base : new String[] { "/v1", "/v2" }) {
+                    List<ResourceFactory> factories = resourceFactories(registry, base + method);
+                    assertEquals(1, factories.size());
+                    assertTrue(factories.get(0) instanceof POJOResourceFactory);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void keepBasePathsOfSingletonAndManagedResource() throws Exception {
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
+        SingletonResourceClass singleton = new SingletonResourceClass();
+        registry.addSingletonResource(singleton, "/v1");
+        ResourceFactory factory = new ManagedFactory(ManagedResource.class);
+        registry.addResourceFactory(factory, "/v1");
+        registry.addResourceFactory(factory, "/v2");
+
+        refresh(registry, SingletonResourceClass.class);
+        refresh(registry, ManagedResource.class);
+
+        assertSame(singleton, resourceFactories(registry, "/v1/singleton").get(0).createResource(null, null, null));
+        assertTrue(resourceFactories(registry, "/singleton").isEmpty());
+        assertTrue(resourceFactories(registry, "/managed").isEmpty());
+        for (String base : new String[] { "/v1", "/v2" }) {
+            assertEquals(Collections.singletonList(factory), resourceFactories(registry, base + "/managed"));
+        }
+    }
+
     @Test
     public void perRequestResourceStaysPerRequest() throws Exception {
         ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
