@@ -34,6 +34,9 @@ public interface HotswapAgentMXBean {
 
     Map<String, Map<String, String>> getConfiguration();
 
+    /** Snapshot of agent-wide overrides only, keyed by class pattern. */
+    Map<String, String> getStaticFieldPolicies();
+
     /** Override the policy for future redefinitions in all class loaders. */
     void setStaticFieldPolicy(String classPattern, String mode);
 

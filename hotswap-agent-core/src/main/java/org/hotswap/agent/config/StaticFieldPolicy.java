@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 import org.hotswap.agent.logging.AgentLogger;
@@ -43,7 +44,7 @@ final class StaticFieldPolicy {
         StaticFieldPolicy policy = new StaticFieldPolicy();
         for (String mode : MODES) {
             String key = PROPERTY + "." + mode;
-            String value = config.getProperty(key);
+            String value = config.properties.getProperty(key);
             if (value == null) {
                 continue;
             }
@@ -79,6 +80,10 @@ final class StaticFieldPolicy {
 
     synchronized void clear(String pattern) {
         rules.remove(validate(pattern));
+    }
+
+    synchronized Map<String, String> snapshot() {
+        return new TreeMap<>(rules);
     }
 
     synchronized String match(String className) {

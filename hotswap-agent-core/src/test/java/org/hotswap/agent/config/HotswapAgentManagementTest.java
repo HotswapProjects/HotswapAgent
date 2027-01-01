@@ -18,6 +18,7 @@
  */
 package org.hotswap.agent.config;
 
+import java.io.File;
 import java.lang.reflect.Constructor;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -123,6 +124,45 @@ public class HotswapAgentManagementTest {
     }
 
     @Test
+    public void nearerStaticFieldPoliciesWinBeforeParentRules() throws Exception {
+        File root = folder.newFolder();
+        File app = folder.newFolder();
+        Files.write(root.toPath().resolve("hotswap-agent.properties"), Arrays.asList(
+                "classInit.staticFields.new=app.Cache,app.Other", "classInit.staticFields.changed=lib.*"));
+        Files.write(app.toPath().resolve("hotswap-agent.properties"), Arrays.asList(
+                "classInit.staticFields.all=app.Cache", "classInit.staticFields=all"));
+        try (URLClassLoader parent = new URLClassLoader(new URL[]{root.toURI().toURL()}, null);
+             URLClassLoader child = new URLClassLoader(new URL[]{app.toURI().toURL()}, parent)) {
+            PluginConfiguration base = new PluginConfiguration(null, parent, false);
+            manager.classLoaderConfigurations.put(parent, base);
+            manager.classLoaderConfigurations.put(child, new PluginConfiguration(base, child, false));
+            assertEquals("new", manager.getStaticFieldPolicy(parent, "app.Cache"));
+            assertEquals("all", manager.getStaticFieldPolicy(child, "app.Cache"));
+            assertEquals("changed", manager.getStaticFieldPolicy(parent, "lib.X"));
+            assertEquals("all", manager.getStaticFieldPolicy(child, "lib.X"));
+        }
+    }
+
+    @Test
+    public void unmatchedClassesFallBackToParentEvenForTheSameMode() throws Exception {
+        File root = folder.newFolder();
+        File app = folder.newFolder();
+        Files.write(root.toPath().resolve("hotswap-agent.properties"), Arrays.asList(
+                "classInit.staticFields=changed", "classInit.staticFields.all=app.Cache,lib.Cache"));
+        Files.write(app.toPath().resolve("hotswap-agent.properties"), Arrays.asList(
+                "classInit.staticFields.new=app.*", "classInit.staticFields.all=other.Cache"));
+        try (URLClassLoader parent = new URLClassLoader(new URL[]{root.toURI().toURL()}, null);
+             URLClassLoader child = new URLClassLoader(new URL[]{app.toURI().toURL()}, parent)) {
+            PluginConfiguration base = new PluginConfiguration(null, parent, false);
+            manager.classLoaderConfigurations.put(child, new PluginConfiguration(base, child, false));
+            assertEquals("new", manager.getStaticFieldPolicy(child, "app.Cache"));
+            assertEquals("all", manager.getStaticFieldPolicy(child, "lib.Cache"));
+            assertEquals("all", manager.getStaticFieldPolicy(child, "other.Cache"));
+            assertEquals("changed", manager.getStaticFieldPolicy(child, "lib.Other"));
+        }
+    }
+
+    @Test
     public void staticFieldPolicyOverridesAreGlobalAndReversible() throws Exception {
         Files.write(folder.newFile("hotswap-agent.properties").toPath(), Arrays.asList(
                 "classInit.staticFields=changed",
@@ -140,16 +180,23 @@ public class HotswapAgentManagementTest {
             assertEquals("changed", manager.getStaticFieldPolicy(child, "app.state.Cache$Inner"));
             assertNull(manager.getStaticFieldPolicy(other, "app.Cache"));
 
+            assertTrue(((TabularData) server.getAttribute(name, "StaticFieldPolicies")).isEmpty());
             String[] signature = {"java.lang.String", "java.lang.String"};
             server.invoke(name, "setStaticFieldPolicy", new Object[]{"app.*", "changed"}, signature);
             assertEquals("changed", manager.getStaticFieldPolicy(child, "app.Cache"));
             server.invoke(name, "setStaticFieldPolicy", new Object[]{"app.Cache", "all"}, signature);
             assertEquals("all", manager.getStaticFieldPolicy(other, "app.Cache"));
+            TabularData policies = (TabularData) server.getAttribute(name, "StaticFieldPolicies");
+            assertEquals(2, policies.size());
+            assertEquals("all", policies.get(new Object[]{"app.Cache"}).get("value"));
+            assertEquals("changed", policies.get(new Object[]{"app.*"}).get("value"));
             server.invoke(name, "setStaticFieldPolicy", new Object[]{"app.Cache", "new"}, signature);
             assertEquals("new", manager.getStaticFieldPolicy(child, "app.Cache"));
             server.invoke(name, "clearStaticFieldPolicy", new Object[]{"app.Cache"}, new String[]{"java.lang.String"});
             assertEquals("changed", manager.getStaticFieldPolicy(child, "app.Cache"));
             server.invoke(name, "clearStaticFieldPolicy", new Object[]{"app.*"}, new String[]{"java.lang.String"});
+            assertTrue(((TabularData) server.getAttribute(name, "StaticFieldPolicies")).isEmpty());
+            assertEquals(2, policies.size());
             assertEquals("new", manager.getStaticFieldPolicy(child, "app.Cache"));
             assertNull(manager.getStaticFieldPolicy(other, "app.Cache"));
         }

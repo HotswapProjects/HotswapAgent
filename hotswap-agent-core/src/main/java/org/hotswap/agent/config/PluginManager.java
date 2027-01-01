@@ -325,11 +325,11 @@ public class PluginManager {
             return override;
         }
         PluginConfiguration config = getPluginConfiguration(loader);
-        if (config == null) {
-            return null;
-        }
-        String mode = config.staticFieldPolicy.match(className);
-        return mode != null ? mode : config.getProperty("classInit.staticFields");
+        return config == null ? null : config.staticFieldMode(className);
+    }
+
+    Map<String, String> staticFieldPolicyOverrides() {
+        return staticFieldOverrides.snapshot();
     }
 
     private final ReloadTracker reloadTracker = new ReloadTracker();

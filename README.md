@@ -187,7 +187,9 @@ The system property `hotswapagent.version` is available even when JMX is disable
   than `sinceId`, or `null` if the wait expires. A report with state `TIMED_OUT` may be incomplete.
 * `setStaticFieldPolicy(String classPattern, String mode)` overrides `new`, `changed` or `all` for future
   redefinitions across class loaders. `clearStaticFieldPolicy(String classPattern)` removes that override.
-  Set it before saving the class. See [ClassInit rules](hotswap-agent-core/src/main/java/org/hotswap/agent/plugin/jvm/README.md#choosing-a-policy-per-class).
+  Set it before saving the class and wait for the reload report containing that class before clearing it.
+* `StaticFieldPolicies` is a read-only snapshot of active JMX overrides, keyed by class pattern.
+  See [ClassInit rules](hotswap-agent-core/src/main/java/org/hotswap/agent/plugin/jvm/README.md#choosing-a-policy-per-class).
 
 Restrict JMX operation access to trusted clients. The `all` policy can reset application state and repeat
 initializer side effects on the next reload.

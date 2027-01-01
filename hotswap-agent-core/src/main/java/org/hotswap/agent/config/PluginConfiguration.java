@@ -64,7 +64,7 @@ public class PluginConfiguration {
 
     Properties properties = new HotswapProperties();
     private Set<String> fileKeys;
-    final StaticFieldPolicy staticFieldPolicy;
+    private final StaticFieldPolicy staticFieldPolicy;
 
     // if the property is not defined in this classloader, look for parent classloader and it's configuration
     PluginConfiguration parent;
@@ -95,10 +95,26 @@ public class PluginConfiguration {
         this.classLoader = classLoader;
 
         loadConfigurationFile();
-        staticFieldPolicy = StaticFieldPolicy.configured(this);
+        // Without a local file loadConfigurationFile also reads the parent URL. Resolve the parent
+        // separately so its system properties and rules always stay together.
+        staticFieldPolicy = parent == null || containsPropertyFileDirectly ? StaticFieldPolicy.configured(this) : null;
         if (init) {
             init();
         }
+    }
+
+    String staticFieldMode(String className) {
+        if (staticFieldPolicy != null) {
+            String mode = staticFieldPolicy.match(className);
+            if (mode != null) {
+                return mode;
+            }
+            String fallback = properties.getProperty("classInit.staticFields");
+            if (fallback != null) {
+                return fallback;
+            }
+        }
+        return parent == null ? null : parent.staticFieldMode(className);
     }
 
     private void applySystemProperties() {
