@@ -19,9 +19,13 @@
 package org.hotswap.agent.plugin.weld.testBeans;
 
 import javax.enterprise.context.ApplicationScoped;
+import javax.inject.Inject;
 
 @ApplicationScoped
 public class ProxyHello1 {
+    @Inject
+    HelloProducer1 producer;
+
     public String hello() {
         return "ProxyHello1.hello()";
     }

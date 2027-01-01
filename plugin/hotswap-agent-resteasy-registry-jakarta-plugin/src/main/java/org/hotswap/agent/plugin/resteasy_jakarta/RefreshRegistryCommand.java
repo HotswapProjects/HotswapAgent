@@ -21,15 +21,14 @@ package org.hotswap.agent.plugin.resteasy_jakarta;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
-import java.util.Set;
 
 import jakarta.servlet.ServletContext;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.core.UriBuilder;
 
 import org.hotswap.agent.command.MergeableCommand;
 import org.hotswap.agent.logging.AgentLogger;
@@ -44,6 +43,7 @@ import org.jboss.resteasy.plugins.server.resourcefactory.SingletonResource;
 import org.jboss.resteasy.plugins.server.servlet.ServletContainerDispatcher;
 import org.jboss.resteasy.spi.Registry;
 import org.jboss.resteasy.spi.ResourceFactory;
+import org.jboss.resteasy.spi.metadata.ResourceLocator;
 import org.jboss.resteasy.util.GetRestful;
 
 /**
@@ -115,7 +115,7 @@ public class RefreshRegistryCommand extends MergeableCommand {
     private void reload(Registry registry) throws Exception {
         // Keep how the resource was created, e.g. as a Spring bean by resteasy-spring. Registered again as
         // a plain per-request resource, its dependencies would not be injected anymore.
-        List<ResourceFactory> resourceFactories = findResourceFactories(registry);
+        Map<String, List<ResourceFactory>> registrations = findResourceFactories(registry);
 
         Class<?> c = classLoader.loadClass(className);
         // without @Path anymore, removeRegistrations() would fail; its bindings are removed below
@@ -129,6 +129,11 @@ public class RefreshRegistryCommand extends MergeableCommand {
         //Remove all matching registrations (between old and new class..)
         if (rootResource) {
             registry.removeRegistrations(c);
+            for (String basePath : registrations.keySet()) {
+                if (basePath != null) {
+                    registry.removeRegistrations(c, basePath);
+                }
+            }
         }
 
         //Iterate over all known methods for this className
@@ -142,7 +147,7 @@ public class RefreshRegistryCommand extends MergeableCommand {
                         LOGGER.debug("Examining {} for method {} in class {}", e.getKey(), r.getMethod().getName(),
                                 r.getMethod().getDeclaringClass());
                     }
-                    if (isRegisteredFor(r)) {
+                    if (isRegisteredFor(r, getResourceLocator(r))) {
                         removeRegistration(rm, e.getKey(), r.getMethod());
                     }
                 }
@@ -155,57 +160,79 @@ public class RefreshRegistryCommand extends MergeableCommand {
             LOGGER.debug("{} is not a root resource anymore, it is not registered again", className);
             return;
         }
-        boolean perRequest = resourceFactories.isEmpty();
-        for (ResourceFactory resourceFactory : resourceFactories) {
+        if (registrations.isEmpty()) {
+            registry.addPerRequestResource(c);
+        }
+        for (Entry<String, List<ResourceFactory>> entry : registrations.entrySet()) {
+            register(registry, c, entry.getKey(), entry.getValue());
+        }
+    }
+
+    private void register(Registry registry, Class<?> c, String basePath, List<ResourceFactory> factories) {
+        for (ResourceFactory resourceFactory : factories) {
             if (resourceFactory instanceof POJOResourceFactory) {
-                // its own class, which may implement or extend the reloaded class with @Path
+                // A registered implementation can inherit @Path from the reloaded class or interface.
                 Class<?> resourceClass = resourceFactory.getScannableClass();
-                if (resourceClass.getName().equals(className)) {
-                    perRequest = true;
-                } else {
-                    LOGGER.debug("Registering {} again per request", resourceClass.getName());
-                    registry.addPerRequestResource(resourceClass);
-                }
+                registry.addPerRequestResource(resourceClass.getName().equals(className) ? c : resourceClass, basePath);
             } else if (resourceFactory instanceof SingletonResource) {
                 // the same instance, with the metadata of the redefined class (e.g. a new @Context field)
                 LOGGER.debug("Registering the singleton {} again", className);
                 Object singleton = resourceFactory.createResource(null, null, null);
                 resourceFactory.unregistered();
-                registry.addSingletonResource(singleton);
+                registry.addSingletonResource(singleton, basePath);
             } else {
-                // e.g. the context of a SpringResourceFactory set by a ResteasyRegistration of resteasy-spring;
-                // the base path of other registrations is not known, as for a per-request resource
                 LOGGER.debug("Registering {} again with {}", className, resourceFactory);
                 resourceFactory.unregistered();
-                registry.addResourceFactory(resourceFactory, getContext(resourceFactory));
+                registry.addResourceFactory(resourceFactory, basePath);
             }
-        }
-        if (perRequest) {
-            registry.addPerRequestResource(c);
         }
     }
 
-    /**
-     * Returns the resource factories registered for the class, each once, in the order they are found. Matched by the
-     * class the factory registered, the methods may be declared by a superclass, or inherited by a registered
-     * subclass. A resource registered with its own ResourceClass (built with ResourceBuilder) is registered again
-     * from its annotations, such a resource usually has no @Path and is not reloaded by the plugin.
-     */
-    private List<ResourceFactory> findResourceFactories(Registry registry) {
-        List<ResourceFactory> resourceFactories = new ArrayList<>();
+    // A factory can be registered under several prefixes, with one invoker for each method at each prefix.
+    private Map<String, List<ResourceFactory>> findResourceFactories(Registry registry) {
+        Map<String, List<ResourceFactory>> registrations = new LinkedHashMap<>();
         if (!(registry instanceof ResourceMethodRegistry)) {
-            return resourceFactories;
+            return registrations;
         }
-        Set<ResourceFactory> found = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (List<ResourceInvoker> invokers : ((ResourceMethodRegistry) registry).getBounded().values()) {
-            for (ResourceInvoker invoker : invokers) {
-                ResourceFactory resourceFactory = getResourceFactory(invoker);
-                if (resourceFactory != null && isRegisteredFor(invoker) && found.add(resourceFactory)) {
-                    resourceFactories.add(resourceFactory);
+        ResourceMethodRegistry rm = (ResourceMethodRegistry) registry;
+        for (Entry<String, List<ResourceInvoker>> entry : rm.getBounded().entrySet()) {
+            for (ResourceInvoker invoker : entry.getValue()) {
+                ResourceLocator locator = getResourceLocator(invoker);
+                if (!isRegisteredFor(invoker, locator)) {
+                    continue;
+                }
+                ResourceFactory factory = getResourceFactory(invoker);
+                if (factory != null) {
+                    String basePath = getBasePath(entry.getKey(), locator, factory);
+                    List<ResourceFactory> factories = registrations.computeIfAbsent(basePath, key -> new ArrayList<>());
+                    if (factories.stream().noneMatch(existing -> existing == factory)) {
+                        factories.add(factory);
+                    }
                 }
             }
         }
-        return resourceFactories;
+        return registrations;
+    }
+
+    // Use the metadata saved at registration time. Annotations on the redefined class may already have changed.
+    private static String getBasePath(String boundPath, ResourceLocator locator, ResourceFactory factory) {
+        if (locator != null && locator.getFullpath() != null) {
+            // RESTEasy appends the locator path with UriBuilder, which encodes e.g. spaces in the binding.
+            String path = UriBuilder.fromPath(locator.getFullpath()).toTemplate();
+            if (boundPath.equals(path)) {
+                return null;
+            }
+            if (path.isEmpty()) {
+                return boundPath.length() > 1 && boundPath.endsWith("/")
+                        ? boundPath.substring(0, boundPath.length() - 1) : boundPath;
+            }
+            String suffix = path.startsWith("/") ? path : "/" + path;
+            if (boundPath.endsWith(suffix)) {
+                String prefix = boundPath.substring(0, boundPath.length() - suffix.length());
+                return prefix.isEmpty() ? "/" : prefix;
+            }
+        }
+        return getContext(factory);
     }
 
     // the context of a SpringResourceFactory of resteasy-spring or a subclass (the base path of a
@@ -233,40 +260,31 @@ public class RefreshRegistryCommand extends MergeableCommand {
      * for, as its methods may be declared by a superclass or inherited by a registered subclass, and a Spring bean
      * class may extend the class with @Path, else by the class declaring its method.
      */
-    private boolean isRegisteredFor(ResourceInvoker invoker) {
-        Class<?> registeredClass = getRegisteredClass(invoker);
+    private boolean isRegisteredFor(ResourceInvoker invoker, ResourceLocator locator) {
+        Class<?> registeredClass = locator == null || locator.getResourceClass() == null
+                ? null : locator.getResourceClass().getClazz();
         if (registeredClass == null) {
             registeredClass = invoker.getMethod().getDeclaringClass();
         }
         return registeredClass.getName().equals(className);
     }
 
-    // The class the invoker was registered for, kept by its ResourceMethod or ResourceLocator: the root resource class
-    // (with @Path) of the class of the factory. Not taken from the factory, which may e.g. look it up in JNDI.
-    private static Class<?> getRegisteredClass(ResourceInvoker invoker) {
+    // Both resource methods and subresource locators keep their original metadata in the method field.
+    private static ResourceLocator getResourceLocator(ResourceInvoker invoker) {
         try {
-            Object method = null;
-            for (Class<?> c = invoker.getClass(); c != null && method == null; c = c.getSuperclass()) {
+            for (Class<?> c = invoker.getClass(); c != null; c = c.getSuperclass()) {
                 try {
                     Field field = c.getDeclaredField("method");
                     field.setAccessible(true);
-                    method = field.get(invoker);
+                    return (ResourceLocator) field.get(invoker);
                 } catch (NoSuchFieldException e) {
                     // try the superclass
                 }
             }
-            if (method == null) {
-                return null;
-            }
-            Object resourceClass = method.getClass().getMethod("getResourceClass").invoke(method);
-            if (resourceClass == null) {
-                return null;
-            }
-            return (Class<?>) resourceClass.getClass().getMethod("getClazz").invoke(resourceClass);
         } catch (Exception e) {
-            LOGGER.debug("Unable to get the registered class of {}", e, invoker);
-            return null;
+            LOGGER.debug("Unable to get the resource metadata of {}", e, invoker);
         }
+        return null;
     }
 
     private ResourceFactory getResourceFactory(ResourceInvoker invoker) {
