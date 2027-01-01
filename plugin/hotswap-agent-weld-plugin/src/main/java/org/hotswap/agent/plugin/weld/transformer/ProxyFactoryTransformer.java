@@ -48,7 +48,7 @@ public class ProxyFactoryTransformer {
     /**
      * Patch ProxyFactory class.
      * - add factory registration into constructor
-     * - changes call classLoader.loadClass(...) in getProxyClass() to ProxyClassLoadingDelegate.loadClass(classLoader, ...)
+     * - bypasses the ClassLoader (Weld 2) or ProxyServices (Weld 3) lookup during proxy regeneration
      * - changes call ClassFileUtils.toClass() in createProxyClass() to ProxyClassLoadingDelegate.loadClass(...)
      *
      * @param classPool the class pool
@@ -89,6 +89,7 @@ public class ProxyFactoryTransformer {
             "}" +
         "}");
 
+        CtMethod getProxyClassMethod = ctClass.getDeclaredMethod("getProxyClass");
         try {
             // Weld 3
             CtMethod oldMethod = ctClass.getDeclaredMethod("toClass");
@@ -100,9 +101,20 @@ public class ProxyFactoryTransformer {
                         "return  org.hotswap.agent.plugin.weld.command.ProxyClassLoadingDelegate.toClassWeld3(this, ct, originalClass, proxyServices, domain);" +
                      "}", ctClass);
             ctClass.addMethod(newMethod);
+
+            // Weld 3 looks up an existing proxy before toClass() can regenerate it.
+            getProxyClassMethod.instrument(new ExprEditor() {
+                @Override
+                public void edit(MethodCall call) throws CannotCompileException {
+                    if (call.getClassName().equals("org.jboss.weld.serialization.spi.ProxyServices")
+                            && call.getMethodName().equals("loadClass")) {
+                        call.replace("{ org.hotswap.agent.plugin.weld.command.ProxyClassLoadingDelegate.checkProxyLookup();" +
+                                " $_ = $proceed($$); }");
+                    }
+                }
+            });
         } catch (NotFoundException e) {
             // Weld 2
-            CtMethod getProxyClassMethod = ctClass.getDeclaredMethod("getProxyClass");
             getProxyClassMethod.instrument(
                     new ExprEditor() {
                         public void edit(MethodCall m) throws CannotCompileException {
