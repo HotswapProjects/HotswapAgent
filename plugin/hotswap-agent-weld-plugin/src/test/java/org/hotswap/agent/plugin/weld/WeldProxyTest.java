@@ -28,10 +28,7 @@ import org.hotswap.agent.plugin.weld.testBeansHotswap.ProxyHello2;
 import org.hotswap.agent.util.test.WaitHelper;
 import org.jboss.weld.environment.se.Weld;
 import org.jboss.weld.environment.se.WeldContainer;
-import org.jboss.weld.serialization.spi.ProxyServices;
 import org.junit.Test;
-
-import weldtest.ContainerBean;
 
 public class WeldProxyTest {
     @Test
@@ -39,14 +36,7 @@ public class WeldProxyTest {
         verifyProxy(new Weld(), ProxyHello1.class);
     }
 
-    @Test
-    public void proxyDefinedByContainerServices() throws Exception {
-        ContainerProxyServices services = new ContainerProxyServices();
-        verifyProxy(new Weld().addServices(services), ContainerBean.class);
-        assertTrue(services.loadedBeanProxy);
-    }
-
-    private void verifyProxy(Weld weld, Class<?> bean) throws Exception {
+    static void verifyProxy(Weld weld, Class<?> bean) throws Exception {
         WeldContainer container = weld.initialize();
         try {
             Object proxy = container.instance().select(bean).get();
@@ -64,7 +54,7 @@ public class WeldProxyTest {
         }
     }
 
-    private void swap(Class<?> bean, Class<?> replacement) throws Exception {
+    private static void swap(Class<?> bean, Class<?> replacement) throws Exception {
         BeanClassRefreshAgent.reloadFlag = true;
         HotSwapper.swapClasses(bean, replacement.getName());
         assertTrue("Weld reload did not finish", WaitHelper.waitForCommand(new WaitHelper.Command() {
@@ -73,52 +63,5 @@ public class WeldProxyTest {
                 return !BeanClassRefreshAgent.reloadFlag;
             }
         }, 5000));
-    }
-
-    // Older Weld SE uses ClassLoader directly. Exercise the other branch used by containers.
-    private static class ContainerProxyServices extends ClassLoader implements ProxyServices {
-        volatile boolean loadedBeanProxy;
-
-        ContainerProxyServices() {
-            super(WeldProxyTest.class.getClassLoader());
-        }
-
-        @Override
-        public boolean supportsClassDefining() {
-            return true;
-        }
-
-        @Override
-        public ClassLoader getClassLoader(Class<?> type) {
-            return this;
-        }
-
-        @Override
-        public Class<?> loadBeanClass(String name) {
-            try {
-                return loadClass(name);
-            } catch (ClassNotFoundException e) {
-                throw new IllegalStateException(e);
-            }
-        }
-
-        @Override
-        public Class<?> loadClass(Class<?> original, String name) throws ClassNotFoundException {
-            Class<?> proxy = loadClass(name);
-            if (original == ContainerBean.class) {
-                loadedBeanProxy = true;
-            }
-            return proxy;
-        }
-
-        @Override
-        public Class<?> defineClass(Class<?> original, String name, byte[] bytes, int off, int len,
-                java.security.ProtectionDomain domain) {
-            return defineClass(name, bytes, off, len, domain);
-        }
-
-        @Override
-        public void cleanup() {
-        }
     }
 }
