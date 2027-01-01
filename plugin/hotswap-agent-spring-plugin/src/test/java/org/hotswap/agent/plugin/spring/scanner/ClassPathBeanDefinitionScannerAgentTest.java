@@ -96,6 +96,9 @@ public class ClassPathBeanDefinitionScannerAgentTest {
 
             return new BeanWrapperImpl(context.getBean(Class.forName(className))).getPropertyValue("name");
         } finally {
+            // The watcher may have scheduled a reload of the class file as well. Without the file it would wait 5 seconds
+            // for it, and block the reloads of the next test.
+            BaseTestUtil.waitForReloadQueueEmpty();
             classFile.delete();
         }
     }
