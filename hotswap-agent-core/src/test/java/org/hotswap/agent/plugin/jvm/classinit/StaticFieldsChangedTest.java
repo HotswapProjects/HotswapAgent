@@ -358,6 +358,57 @@ public class StaticFieldsChangedTest {
         return previous;
     }
 
+    @Test
+    public void pendingChangedSurvivesClear() throws Exception {
+        pendingPolicy("changed", null);
+    }
+
+    @Test
+    public void pendingAllSurvivesClear() throws Exception {
+        pendingPolicy("all", null);
+    }
+
+    @Test
+    public void pendingAllSurvivesChanged() throws Exception {
+        pendingPolicy("all", "changed");
+    }
+
+    private void pendingPolicy(String firstMode, String secondMode) throws Exception {
+        String source = "class A { static int i = Counter.count(\"i\", %d); static int j = Counter.count(\"j\", 1); %s }";
+        start("new", String.format(source, 1, ""));
+        app.set("A", "j", 42);
+        Map<Class<?>, byte[]> first = app.definitions(String.format(source, 2, ""));
+        Map<Class<?>, byte[]> second = app.definitions(String.format(source, 2, "void added() {}"));
+        PluginManager manager = PluginManager.getInstance();
+        // Keep both commands queued even on JBR, independently of compilation time.
+        SchedulerImpl scheduler = new SchedulerImpl(false);
+        Scheduler previous = setScheduler(scheduler);
+        try {
+            manager.setStaticFieldPolicy("A", firstMode);
+            manager.hotswap(first);
+            if (secondMode == null) {
+                manager.clearStaticFieldPolicy("A");
+            } else {
+                manager.setStaticFieldPolicy("A", secondMode);
+            }
+            manager.hotswap(second);
+            scheduler.run();
+            assertTrue("reloadFlag is not reset", app.waitForReload());
+        } finally {
+            manager.clearStaticFieldPolicy("A");
+            setScheduler(previous);
+            scheduler.stop();
+        }
+        assertEquals(2, app.get("A", "i"));
+        boolean all = firstMode.equals("all");
+        assertEquals(all ? 1 : 42, app.get("A", "j"));
+        assertEquals(all ? Arrays.asList("i", "j") : Arrays.asList("i"), calls());
+
+        app.hotswap(String.format(source, 3, ""));
+        assertEquals(2, app.get("A", "i"));
+        assertEquals(Collections.emptyList(), calls());
+    }
+
     /**
      * The second change comes before the first one is done.
      */

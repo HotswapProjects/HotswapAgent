@@ -31,6 +31,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.hotswap.agent.annotation.LoadEvent;
 import org.hotswap.agent.annotation.OnClassLoadEvent;
@@ -73,6 +74,7 @@ public class ClassInitPlugin {
 
     /**
      * Which static fields are initialized after redefinition, in addition to what follows from a changed enum.
+     * Ordered from weakest to strongest for overlapping redefinitions.
      */
     private enum StaticFields {
         // added fields
@@ -82,6 +84,9 @@ public class ClassInitPlugin {
         // all fields
         ALL
     }
+
+    // A later transformation replaces $$ha$clinit before a queued command can invoke it.
+    private static final Map<Class<?>, InitCommand> PENDING = new ConcurrentHashMap<>();
 
     public static boolean reloadFlag;
 
@@ -128,7 +133,7 @@ public class ClassInitPlugin {
         Difference difference = changed && change.getBefore() != null && change.getAfter() != null
                 ? compare(change, ctClass, originalClass, enumReordered) : null;
 
-        final StaticFields mode = staticFields(classLoader, className);
+        final StaticFields mode = effectiveMode(originalClass, staticFields(classLoader, className));
         CtConstructor clinit = ctClass.getClassInitializer();
 
         if (clinit == null) {
@@ -223,12 +228,30 @@ public class ClassInitPlugin {
         }
     }
 
+    private static StaticFields effectiveMode(Class<?> clazz, StaticFields requested) {
+        InitCommand pending = PENDING.get(clazz);
+        if (pending != null && pending.mode.compareTo(requested) > 0) {
+            int current = RedefinitionCounter.get(clazz);
+            // A rejected redefinition also scheduled a command, but did not install its initializer.
+            if (current == RedefinitionCounter.UNKNOWN || current > pending.redefinitions) {
+                return pending.mode;
+            }
+        }
+        return requested;
+    }
+
     private static void schedule(InitCommand command) {
+        if (command.initialize && command.mode != StaticFields.NEW) {
+            PENDING.put(command.originalClass, command);
+        }
         updateReloadFlag(1);
-        PluginManager.getInstance().getScheduler().scheduleCommandOnClassesRedefinedOrTimeout(command, 150);
-                // Hack : init must be called after dependant class redefinition. Since the class can
-                // be proxied, the class init must be scheduled after proxy redefinition. Currently proxy
-                // redefinition (in ProxyPlugin) is scheduled with 100ms delay, therefore we use delay 150ms.
+        try {
+            // Proxy redefinition has a delay of 100 ms and must finish before initialization.
+            PluginManager.getInstance().getScheduler().scheduleCommandOnClassesRedefinedOrTimeout(command, 150);
+        } catch (RuntimeException | Error e) {
+            command.finished();
+            throw e;
+        }
     }
 
     /**
@@ -240,6 +263,7 @@ public class ClassInitPlugin {
         private final int redefinitions;
         private final StaticFields mode;
         private final boolean initialize;
+        private final Class<?> originalClass;
         // null if the class is not recorded
         private final Change change;
         private final Report report;
@@ -252,12 +276,13 @@ public class ClassInitPlugin {
             this.initialize = initialize;
             this.change = change;
             this.report = report;
+            this.originalClass = originalClass;
         }
 
         @Override
         public void executeCommand() {
             try {
-                Class<?> clazz = classLoader.loadClass(className);
+                Class<?> clazz = originalClass;
                 // null if not known
                 Boolean redefined = isRedefined(clazz);
                 if (Boolean.FALSE.equals(redefined)) {
@@ -302,8 +327,14 @@ public class ClassInitPlugin {
             } catch (Exception e) {
                 LOGGER.error("Error initializing redefined class {}", e, className);
             } finally {
-                updateReloadFlag(-1);
+                finished();
             }
+        }
+
+        private void finished() {
+            // A newer command for this class may already own the pending initialization.
+            PENDING.remove(originalClass, this);
+            updateReloadFlag(-1);
         }
 
         private Boolean isRedefined(Class<?> clazz) {
