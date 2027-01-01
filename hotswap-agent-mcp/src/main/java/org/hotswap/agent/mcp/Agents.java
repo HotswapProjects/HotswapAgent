@@ -147,15 +147,18 @@ class Agents {
         if (options.pid() != null) {
             return options.pid();
         }
-        LocalJvm.Found found = LocalJvm.list();
+        return select(LocalJvm.list());
+    }
+
+    static String select(LocalJvm.Found found) throws ToolException {
         List<LocalJvm> jvms = found.jvms();
         if (jvms.size() == 1 && found.unresponsive().isEmpty()) {
             return String.valueOf(jvms.get(0).pid());
         }
         String unresponsive = found.unresponsive().isEmpty() ? ""
-                : ". These JVMs do not respond and may run it too: " + found.unresponsive();
+                : ". These JVMs could not be inspected and may run it too: " + found.unresponsive();
         if (jvms.isEmpty()) {
-            throw new ToolException("No local JVM of this user runs HotswapAgent 2.0.5 or newer. Start the application with the agent"
+            throw new ToolException("No local JVM with HotswapAgent 2.0.5 or newer was found"
                     + unresponsive);
         }
         throw new ToolException("Choose the JVM with the argument pid. JVMs with HotswapAgent: " + jvms + unresponsive);

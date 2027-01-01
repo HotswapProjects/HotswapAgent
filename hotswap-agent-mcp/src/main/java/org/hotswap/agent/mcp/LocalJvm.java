@@ -19,8 +19,6 @@
 package org.hotswap.agent.mcp;
 
 import java.io.IOException;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,9 +42,6 @@ record LocalJvm(long pid, String mainClass, String workingDirectory, String agen
 
     private static final long ATTACH_TIMEOUT_MILLIS = 5000;
 
-    // jboss-modules sets its LogManager in the first moments, if it has one
-    private static final Duration JBOSS_START = Duration.ofSeconds(30);
-
     // The attach to a JVM which hangs lasts longer than the timeout. The calls made meanwhile do not start another one.
     private static final Map<String, Attach> PENDING = new ConcurrentHashMap<>();
 
@@ -56,12 +51,12 @@ record LocalJvm(long pid, String mainClass, String workingDirectory, String agen
      */
     private record Attach(CompletableFuture<Answer> end, CompletableFuture<Answer> answer) {
         static Attach start(VirtualMachineDescriptor descriptor) {
-            CompletableFuture<Answer> end = CompletableFuture.supplyAsync(() -> new Answer(find(descriptor), true), Agents.EXECUTOR);
+            CompletableFuture<Answer> end = CompletableFuture.supplyAsync(() -> find(descriptor), Agents.EXECUTOR);
             return new Attach(end, end.copy().completeOnTimeout(UNRESPONSIVE, ATTACH_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
         }
     }
 
-    /** @param jvm null if it does not run HotswapAgent */
+    /** @param jvm null if the JVM could not be inspected or does not run HotswapAgent */
     private record Answer(LocalJvm jvm, boolean responded) {
     }
 
@@ -69,28 +64,36 @@ record LocalJvm(long pid, String mainClass, String workingDirectory, String agen
 
     /**
      * @param jvms         the JVMs of this user which run HotswapAgent
-     * @param unresponsive pids of the JVMs which did not answer, they may run it too
+     * @param unresponsive pids of live JVMs which could not be inspected, they may run it too
      */
     record Found(List<LocalJvm> jvms, List<Long> unresponsive) {
     }
 
     static Found list() {
         String self = String.valueOf(ProcessHandle.current().pid());
+        return inspect(VirtualMachine.list().stream().filter(vm -> !vm.id().equals(self)).toList());
+    }
+
+    static Found inspect(List<VirtualMachineDescriptor> descriptors) {
         Map<String, Attach> attaches = new LinkedHashMap<>();
-        for (VirtualMachineDescriptor descriptor : VirtualMachine.list()) {
+        for (VirtualMachineDescriptor descriptor : descriptors) {
             String pid = descriptor.id();
-            if (!pid.equals(self)) {
-                Attach attach = PENDING.computeIfAbsent(pid, key -> Attach.start(descriptor));
-                attach.end().whenComplete((answer, e) -> PENDING.remove(pid, attach));
-                attaches.put(pid, attach);
-            }
+            Attach attach = PENDING.computeIfAbsent(pid, key -> Attach.start(descriptor));
+            attach.end().whenComplete((answer, e) -> PENDING.remove(pid, attach));
+            attaches.put(pid, attach);
         }
         List<LocalJvm> jvms = new ArrayList<>();
         List<Long> unresponsive = new ArrayList<>();
         attaches.forEach((pid, attach) -> {
             Answer answer = attach.answer().join();
             if (!answer.responded()) {
-                unresponsive.add(Long.valueOf(pid));
+                // A failed attach can also mean the process exited between listing and attaching.
+                try {
+                    ProcessHandle.of(Long.parseLong(pid)).filter(ProcessHandle::isAlive)
+                            .ifPresent(process -> unresponsive.add(process.pid()));
+                } catch (NumberFormatException ignored) {
+                    // An AttachProvider can use an identifier other than a local pid.
+                }
             } else if (answer.jvm() != null) {
                 jvms.add(answer.jvm());
             }
@@ -98,26 +101,30 @@ record LocalJvm(long pid, String mainClass, String workingDirectory, String agen
         return new Found(jvms, unresponsive);
     }
 
-    private static LocalJvm find(VirtualMachineDescriptor descriptor) {
+    private static Answer find(VirtualMachineDescriptor descriptor) {
         try {
             VirtualMachine vm = VirtualMachine.attach(descriptor);
             try {
                 Properties properties = vm.getSystemProperties();
                 String version = properties.getProperty("hotswapagent.version");
-                return version == null ? null : new LocalJvm(Long.parseLong(descriptor.id()),
+                LocalJvm jvm = version == null ? null : new LocalJvm(Long.parseLong(descriptor.id()),
                         descriptor.displayName().split(" ", 2)[0], properties.getProperty("user.dir"), version);
+                return new Answer(jvm, true);
             } finally {
                 vm.detach();
             }
         } catch (AttachNotSupportedException | IOException | RuntimeException e) {
-            // it has just ended or does not allow to attach
-            return null;
+            return UNRESPONSIVE;
         }
     }
 
-    private static boolean startedWithin(String pid, Duration duration) {
-        return ProcessHandle.of(Long.parseLong(pid)).flatMap(process -> process.info().startInstant())
-                .filter(start -> start.plus(duration).isAfter(Instant.now())).isPresent();
+    static void checkLogManager(String pid, Properties properties) throws ToolException {
+        // Starting JMX initializes java.util.logging. A debugger can pause JBoss startup indefinitely.
+        if (properties.getProperty("java.class.path", "").contains("jboss-modules")
+                && properties.getProperty("java.util.logging.manager", "").isBlank()) {
+            throw new ToolException("JVM " + pid + " uses jboss-modules. Wait until java.util.logging.manager is set"
+                    + " before starting local JMX, or connect with --jmx-url");
+        }
     }
 
     /**
@@ -136,11 +143,7 @@ record LocalJvm(long pid, String mainClass, String workingDirectory, String agen
                 if (!Boolean.parseBoolean(properties.getProperty("hotswapagent.jmx", "true"))) {
                     throw new ToolException("JVM " + pid + " runs with -Dhotswapagent.jmx=false, remove the option");
                 }
-                // It initializes java.util.logging, jboss-modules must set its LogManager before that.
-                if (properties.getProperty("java.class.path", "").contains("jboss-modules")
-                        && properties.getProperty("java.util.logging.manager") == null && startedWithin(pid, JBOSS_START)) {
-                    throw new ToolException("JVM " + pid + " is still starting, call the tool again in a few seconds");
-                }
+                checkLogManager(pid, properties);
                 return vm.startLocalManagementAgent();
             } finally {
                 vm.detach();

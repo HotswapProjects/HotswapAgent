@@ -10,7 +10,9 @@ JVMs with the Attach API and reads the [HotswapAgent MXBean](../README.md#inspec
 JVMs of the same user.
 
 Like JConsole, it starts the local JMX management agent in the application. This opens a TCP port there, which accepts
-only local connections and stays open until the application ends.
+only local connections and stays open until the application ends. For applications launched with
+`jboss-modules`, the server starts local JMX only after `java.util.logging.manager` is set.
+If the property is missing, retry after startup or use `--jmx-url` with an existing JMX endpoint.
 
 ### Setup
 
@@ -35,8 +37,9 @@ Clients configured with JSON:
 The server only reports reloads. Something must redefine the classes: run the agent with `autoHotswap=true`, or
 let a debugger do it.
 
-Without an option the server uses the only JVM running HotswapAgent. If there are more, the coding agent chooses one
-by the `pid` argument of the tools. You can also set the JVM yourself:
+The server automatically selects a JVM only when exactly one runs HotswapAgent and all candidates could be
+inspected. If Attach fails or times out while the process is still alive, `list_jvms` includes its pid in
+`unresponsive`. Use the `pid` argument to choose a JVM explicitly, or set a default:
 
 * `--pid <pid>`
 * `--jmx-url <url>`, for a JVM the Attach API cannot reach, e.g. in a container. Example:
@@ -58,8 +61,10 @@ After a restart, call `get_last_reload` again.
 If the history no longer covers `since`, `wait_for_reload` and `get_reloads` return `omittedReloads`, the number
 of expired reports. Check the application log for missing results.
 
-A response lists up to 50 classes and 50 messages across all reports, giving priority to problems within each
-report. Each static field list shows up to 50 names. Counts such as `omittedClasses`, `omittedMessages` and
+A response lists up to 50 classes and 50 messages across all reports. Each limit is shared in rounds,
+starting with the newest report and skipping reports with no more entries. Reports remain in chronological
+order, with priority given to problems within each report. Each static field list shows up to 50 names.
+Counts such as `omittedClasses`, `omittedMessages` and
 `omittedNotReinitialized` indicate how many entries were left out. Use `get_reloads` with `class_name` to narrow
 the class list.
 

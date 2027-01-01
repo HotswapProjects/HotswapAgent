@@ -50,7 +50,7 @@ class Tools {
     private static final long MAX_TIMEOUT_SECONDS = 300;
 
     private static final Map<String, Object> PID = Map.of("type", "integer", "minimum", 1, "description",
-            "Process id from list_jvms. Not needed if only one JVM runs HotswapAgent.");
+            "Process id from list_jvms. Specify it if there are multiple candidates or unresponsive JVMs.");
 
     private interface Handler {
         Object call(Map<String, Object> arguments) throws ToolException;
@@ -67,7 +67,7 @@ class Tools {
     List<SyncToolSpecification> specifications() {
         return List.of(
                 tool("list_jvms", "List the local JVMs which run HotswapAgent: pid, main class, working directory and agent"
-                                + " version. The JVMs in unresponsive did not answer and may run it too.",
+                                + " version. The JVMs in unresponsive could not be inspected and may run it too.",
                         Map.of(), List.of(), arguments -> LocalJvm.list()),
                 tool("get_last_reload", "Get the report of the last finished reload and nextSince, the value of since for"
                                 + " wait_for_reload. If reloadInProgress, call again when idle before compiling.",
