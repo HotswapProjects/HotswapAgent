@@ -14,6 +14,8 @@
 
     <properties>
         <servlet-api.version>3.0.1</servlet-api.version>
+        <!-- For RESTEasy 4 tests use -Dresteasy.artifact=resteasy-core -Dresteasy-jaxrs.version=4.7.3.Final -->
+        <resteasy.artifact>resteasy-jaxrs</resteasy.artifact>
         <resteasy-jaxrs.version>3.11.0.Final</resteasy-jaxrs.version>
         <!-- as in the spring plugin -->
         <org.springframework.version>5.3.37</org.springframework.version>
@@ -27,7 +29,7 @@
         </dependency>
         <dependency>
             <groupId>org.jboss.resteasy</groupId>
-            <artifactId>resteasy-jaxrs</artifactId>
+            <artifactId>${resteasy.artifact}</artifactId>
             <version>${resteasy-jaxrs.version}</version>
         </dependency>
         <dependency>
@@ -42,7 +44,7 @@
         <dependency>
             <groupId>org.jboss.resteasy</groupId>
             <artifactId>resteasy-spring</artifactId>
-            <version>${resteasy-jaxrs.version}</version>
+            <version>3.11.0.Final</version>
             <scope>test</scope>
             <exclusions>
                 <exclusion>

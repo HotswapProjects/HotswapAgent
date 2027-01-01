@@ -32,7 +32,6 @@ import org.hotswap.agent.javassist.ClassPool;
 import org.hotswap.agent.javassist.CtClass;
 import org.hotswap.agent.javassist.CtMethod;
 import org.hotswap.agent.javassist.NotFoundException;
-import org.hotswap.agent.javassist.bytecode.AccessFlag;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.logging.AgentLogger.Level;
 import org.hotswap.agent.util.AnnotationHelper;
@@ -49,7 +48,7 @@ import org.hotswap.agent.util.ReflectionHelper;
 @Plugin(name = "ResteasyRegistry", //
         description = "Jboss RESTeasy Reload ResourceMethodRegistry if @Path annotated class is changed.", //
         testedVersions = { "3.0.14.Final" }, //
-        expectedVersions = { "3.0.14" })
+        expectedVersions = { "3.0.14", "3.11.0.Final", "4.7.3.Final" })
 public class ResteasyRegistryPlugin {
 
     private static AgentLogger LOGGER = AgentLogger.getLogger(ResteasyRegistryPlugin.class);
@@ -65,26 +64,6 @@ public class ResteasyRegistryPlugin {
     Object servletContext;
 
     Object servletContainerDispatcher;
-
-    /**
-     * Patch ResourceMethodRegistry, make rootNode && root fields public
-     *
-     * @param ctClass
-     * @param classPool
-     */
-    @OnClassLoadEvent(classNameRegexp = "org.jboss.resteasy.core.ResourceMethodRegistry")
-    public static void patchResourceMethodRegistry(CtClass ctClass, ClassPool classPool) {
-        if (classPool.getOrNull(PATH_ANNOTATION) == null) {
-            return; // jakarta.ws.rs, see ResteasyRegistryJakartaPlugin
-        }
-        try {
-            // Make ResourceMethodRegistry root nodes readable
-            ctClass.getField("rootNode").setModifiers(AccessFlag.PUBLIC);
-            ctClass.getField("root").setModifiers(AccessFlag.PUBLIC);
-        } catch (NotFoundException e) {
-            LOGGER.error("Error patching FilterDispatcher", e);
-        }
-    }
 
     /**
      *
