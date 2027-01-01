@@ -20,6 +20,7 @@ package org.hotswap.agent.plugin.proxy.test.methods;
 
 import static org.hotswap.agent.plugin.proxy.test.util.HotSwapTestHelper.*;
 import static org.junit.Assert.*;
+import static org.junit.Assume.assumeTrue;
 
 import java.io.IOException;
 import java.io.Serializable;
@@ -27,6 +28,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 import org.junit.Before;
+import org.junit.BeforeClass;
 import org.junit.Test;
 import org.springframework.cglib.proxy.Callback;
 import org.springframework.cglib.proxy.Enhancer;
@@ -85,6 +87,17 @@ public class AddEnhancerMethodProxyTest {
     // Version 2
     public interface A___2 {
         public int getValue3();
+    }
+
+    /**
+     * With JBR 25 the cached Method of a redefined proxy class may call another method, which often crashes the JVM
+     * (JBR-10886, issue #781). Can be removed when it is fixed in JBR.
+     */
+    @BeforeClass
+    public static void skipWithJbr10886() {
+        // "1.8" with Java 8
+        double javaVersion = Double.parseDouble(System.getProperty("java.specification.version"));
+        assumeTrue("JBR-10886", javaVersion < 25);
     }
 
     @Before
