@@ -107,6 +107,13 @@ public class StaticInitializerRegistry {
         }
 
         /**
+         * @return whether the redefinition succeeded, null if it is not finished or someone else redefines the class
+         */
+        public Boolean getResult() {
+            return result != null ? result.getNow(null) : null;
+        }
+
+        /**
          * Wait until HotswapAgent redefines the class.
          *
          * @return whether the redefinition succeeded, null if someone else redefines the class

@@ -145,6 +145,37 @@ public class ReloadReportTest {
     }
 
     @Test
+    public void perClassPolicyAndRuntimeOverrideAreReported() throws Exception {
+        start("new\nclassInit.staticFields.changed=A", "class A { static int i = 1; } class B { static int i = 1; }");
+        app.load("B");
+        app.hotswap("class A { static int i = 2; } class B { static int i = 2; }");
+        ReloadReport first = report();
+        assertEquals(2, app.get("A", "i"));
+        assertEquals(1, app.get("B", "i"));
+        assertEquals(2, first.getClasses().size());
+        for (ClassReport clazz : first.getClasses()) {
+            assertEquals("A".equals(clazz.getClassName()) ? "changed" : "new", clazz.getStaticFields().getMode());
+        }
+
+        since = first.getId();
+        PluginManager manager = PluginManager.getInstance();
+        manager.setStaticFieldPolicy("A", "all");
+        try {
+            app.set("A", "i", 42);
+            app.debuggerHotswap("class A { static int i = 2; int value() { return i; } }");
+            ReloadReport second = report();
+            assertEquals("all", classA(second).getStaticFields().getMode());
+            assertEquals(2, app.get("A", "i"));
+            since = second.getId();
+        } finally {
+            manager.clearStaticFieldPolicy("A");
+        }
+        app.hotswap("class A { static int i = 3; }");
+        assertEquals("changed", classA(report()).getStaticFields().getMode());
+        assertEquals(3, app.get("A", "i"));
+    }
+
+    @Test
     public void allReportsFieldsEvenWhenOnlyAMethodChanges() throws Exception {
         start("all", "class A { static int i = 1; int value() { return 1; } }");
         app.set("A", "i", 42);

@@ -24,6 +24,7 @@ import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +65,7 @@ public class PluginConfiguration {
 
     Properties properties = new HotswapProperties();
     private Set<String> fileKeys;
+    private final StaticFieldPolicy staticFieldPolicy;
 
     // if the property is not defined in this classloader, look for parent classloader and it's configuration
     PluginConfiguration parent;
@@ -94,9 +96,26 @@ public class PluginConfiguration {
         this.classLoader = classLoader;
 
         loadConfigurationFile();
+        // Without a local file loadConfigurationFile also reads the parent URL. Resolve the parent
+        // separately so its system properties and rules always stay together.
+        staticFieldPolicy = parent == null || containsPropertyFileDirectly ? StaticFieldPolicy.configured(this) : null;
         if (init) {
             init();
         }
+    }
+
+    String staticFieldMode(String className) {
+        if (staticFieldPolicy != null) {
+            String mode = staticFieldPolicy.match(className);
+            if (mode != null) {
+                return mode;
+            }
+            String fallback = properties.getProperty("classInit.staticFields");
+            if (fallback != null) {
+                return fallback;
+            }
+        }
+        return parent == null ? null : parent.staticFieldMode(className);
     }
 
     private void applySystemProperties() {
@@ -132,7 +151,8 @@ public class PluginConfiguration {
             "LOGGER", "LOGGER_DATETIME_FORMAT", "LOG_TO_CONSOLE", "LOGFILE", "LOGFILE.append", "disabledPlugins", "pluginPackages",
             INCLUDED_CLASS_LOADERS_KEY, EXCLUDED_CLASS_LOADERS_KEY, "extraClasspath", "watchResources", "webappDir",
             "autoHotswap", "autoHotswap.port", "autoHotswap.skipUnchangedClasses", "skipUnchangedResources",
-            "classInit.staticFields", "spring.basePackagePrefix", "osgiEquinox.debugMode",
+            "classInit.staticFields", "classInit.staticFields.new", "classInit.staticFields.changed", "classInit.staticFields.all",
+            "spring.basePackagePrefix", "osgiEquinox.debugMode",
             "owb.beanReloadStrategy", "owb.waitOnCreate", "owb.waitOnRedefine", "weld.beanReloadStrategy",
             "deltaspike.waitOnRedefine", "vaadin.watched-packages", "vaadin.liveReloadQuietTime");
 
@@ -173,7 +193,7 @@ public class PluginConfiguration {
             }
 
         } else {
-            // search for resources not known by parent classloader (defined in THIS classloader exclusively)
+            // search for resources not known by parent classloaders (defined in THIS classloader exclusively)
             // this is necessary in case of parent classloader precedence
             try {
                 Enumeration<URL> urls = null;
@@ -186,22 +206,18 @@ public class PluginConfiguration {
                     urls = ClassLoader.getSystemResources(PLUGIN_CONFIGURATION);
                 }
 
+                // a parent may hide the file of its own parent
+                List<URL> parentUrls = new ArrayList<>();
+                for (PluginConfiguration ancestor = parent; ancestor != null; ancestor = ancestor.parent) {
+                    ClassLoader parentClassLoader = ancestor.getClassLoader();
+                    parentUrls.addAll(Collections.list(parentClassLoader == null
+                            ? ClassLoader.getSystemResources(PLUGIN_CONFIGURATION)
+                            : parentClassLoader.getResources(PLUGIN_CONFIGURATION)));
+                }
+
                 while (urls.hasMoreElements()) {
                     URL url = urls.nextElement();
-
-                    boolean found = false;
-
-                    ClassLoader parentClassLoader = parent.getClassLoader();
-                    Enumeration<URL> parentUrls = parentClassLoader == null
-                            ? ClassLoader.getSystemResources(PLUGIN_CONFIGURATION)
-                            : parentClassLoader.getResources(PLUGIN_CONFIGURATION);
-
-                    while (parentUrls.hasMoreElements()) {
-                        if (url.equals(parentUrls.nextElement()))
-                            found = true;
-                    }
-
-                    if (!found) {
+                    if (!parentUrls.contains(url)) {
                         configurationURL = url;
                         break;
                     }

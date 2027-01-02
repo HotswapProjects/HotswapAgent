@@ -36,7 +36,6 @@ import org.hotswap.agent.annotation.LoadEvent;
 import org.hotswap.agent.annotation.OnClassLoadEvent;
 import org.hotswap.agent.annotation.Plugin;
 import org.hotswap.agent.command.Command;
-import org.hotswap.agent.config.PluginConfiguration;
 import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.javassist.CannotCompileException;
 import org.hotswap.agent.javassist.CtClass;
@@ -74,6 +73,7 @@ public class ClassInitPlugin {
 
     /**
      * Which static fields are initialized after redefinition, in addition to what follows from a changed enum.
+     * Ordered from weakest to strongest for overlapping redefinitions.
      */
     private enum StaticFields {
         // added fields
@@ -83,6 +83,10 @@ public class ClassInitPlugin {
         // all fields
         ALL
     }
+
+    // Commands which are going to run $$ha$clinit, from the oldest one. A later redefinition replaces the method before
+    // a queued command can invoke it, so only the last redefinition accepted by the JVM runs it, for the older ones too.
+    private static final Map<Class<?>, List<InitCommand>> PENDING = new HashMap<>();
 
     public static boolean reloadFlag;
 
@@ -109,6 +113,8 @@ public class ClassInitPlugin {
             return;
         }
 
+        settlePending(originalClass);
+
         final String className = ctClass.getName();
 
         try {
@@ -129,10 +135,11 @@ public class ClassInitPlugin {
         Difference difference = changed && change.getBefore() != null && change.getAfter() != null
                 ? compare(change, ctClass, originalClass, enumReordered) : null;
 
+        final StaticFields mode = effectiveMode(originalClass, staticFields(classLoader, className));
         CtConstructor clinit = ctClass.getClassInitializer();
 
         if (clinit == null) {
-            Report report = report(className, staticFields(classLoader), difference, Collections.<String>emptySet(),
+            Report report = report(className, mode, difference, Collections.<String>emptySet(),
                     Collections.<String>emptySet());
             if (changed) {
                 schedule(new InitCommand(classLoader, originalClass, StaticFields.NEW, false, change, report));
@@ -146,7 +153,6 @@ public class ClassInitPlugin {
         haClinit.setModifiers(Modifier.PUBLIC | Modifier.STATIC);
         ctClass.addConstructor(haClinit);
 
-        final StaticFields mode = staticFields(classLoader);
         final boolean all = mode == StaticFields.ALL;
         // all runs also the code which writes no field
         final boolean reinitializeStatics[] = new boolean[] { all };
@@ -224,12 +230,47 @@ public class ClassInitPlugin {
         }
     }
 
+    /**
+     * The previous redefinitions of the class are finished when a new one starts. Remember which of them the JVM accepted
+     * before the new one moves the counter, a rejected one would be taken for accepted then.
+     */
+    private static void settlePending(Class<?> clazz) {
+        synchronized (PENDING) {
+            for (InitCommand pending : PENDING.getOrDefault(clazz, Collections.<InitCommand>emptyList())) {
+                if (pending.accepted == null) {
+                    pending.accepted = pending.isAccepted();
+                }
+            }
+        }
+    }
+
+    private static StaticFields effectiveMode(Class<?> clazz, StaticFields requested) {
+        StaticFields mode = requested;
+        synchronized (PENDING) {
+            for (InitCommand pending : PENDING.getOrDefault(clazz, Collections.<InitCommand>emptyList())) {
+                // A rejected redefinition also scheduled a command, but did not install its initializer.
+                if (pending.mode.compareTo(mode) > 0 && !Boolean.FALSE.equals(pending.isAccepted())) {
+                    mode = pending.mode;
+                }
+            }
+        }
+        return mode;
+    }
+
     private static void schedule(InitCommand command) {
+        if (command.initialize) {
+            synchronized (PENDING) {
+                PENDING.computeIfAbsent(command.originalClass, k -> new ArrayList<>()).add(command);
+            }
+        }
         updateReloadFlag(1);
-        PluginManager.getInstance().getScheduler().scheduleCommandOnClassesRedefinedOrTimeout(command, 150);
-                // Hack : init must be called after dependant class redefinition. Since the class can
-                // be proxied, the class init must be scheduled after proxy redefinition. Currently proxy
-                // redefinition (in ProxyPlugin) is scheduled with 100ms delay, therefore we use delay 150ms.
+        try {
+            // Proxy redefinition has a delay of 100 ms and must finish before initialization.
+            PluginManager.getInstance().getScheduler().scheduleCommandOnClassesRedefinedOrTimeout(command, 150);
+        } catch (RuntimeException | Error e) {
+            command.finished();
+            throw e;
+        }
     }
 
     /**
@@ -241,9 +282,12 @@ public class ClassInitPlugin {
         private final int redefinitions;
         private final StaticFields mode;
         private final boolean initialize;
+        private final Class<?> originalClass;
         // null if the class is not recorded
         private final Change change;
         private final Report report;
+        // set when the next redefinition of the class starts, null if not known
+        private volatile Boolean accepted;
 
         InitCommand(ClassLoader classLoader, Class<?> originalClass, StaticFields mode, boolean initialize, Change change, Report report) {
             this.classLoader = classLoader;
@@ -253,14 +297,15 @@ public class ClassInitPlugin {
             this.initialize = initialize;
             this.change = change;
             this.report = report;
+            this.originalClass = originalClass;
         }
 
         @Override
         public void executeCommand() {
             try {
-                Class<?> clazz = classLoader.loadClass(className);
+                Class<?> clazz = originalClass;
                 // null if not known
-                Boolean redefined = isRedefined(clazz);
+                Boolean redefined = isRedefined();
                 if (Boolean.FALSE.equals(redefined)) {
                     LOGGER.debug("Class {} was not redefined, its static fields are not initialized", className);
                     return;
@@ -275,6 +320,10 @@ public class ClassInitPlugin {
                 if (!last && mode != StaticFields.NEW) {
                     // the record was not updated, so the last redefinition does what follows from this one as well
                     LOGGER.debug("Class {} was redefined again, its static fields are initialized then", className);
+                    return;
+                }
+                if (initialize && !claimInitializer()) {
+                    LOGGER.debug("Initializer of class {} is invoked by a later redefinition", className);
                     return;
                 }
                 if (initialize) {
@@ -303,16 +352,62 @@ public class ClassInitPlugin {
             } catch (Exception e) {
                 LOGGER.error("Error initializing redefined class {}", e, className);
             } finally {
-                updateReloadFlag(-1);
+                finished();
             }
         }
 
-        private Boolean isRedefined(Class<?> clazz) {
-            int current = RedefinitionCounter.get(clazz);
-            if (current != RedefinitionCounter.UNKNOWN && redefinitions != RedefinitionCounter.UNKNOWN) {
-                return current > redefinitions;
+        private void finished() {
+            synchronized (PENDING) {
+                List<InitCommand> commands = PENDING.get(originalClass);
+                if (commands != null && commands.remove(this) && commands.isEmpty()) {
+                    PENDING.remove(originalClass);
+                }
             }
-            return change != null ? change.waitForResult() : null;
+            updateReloadFlag(-1);
+        }
+
+        /**
+         * Commands of one class may run at the same time and in any order.
+         *
+         * @return false if the command of a later redefinition invokes the initializer, or has invoked it already
+         */
+        private boolean claimInitializer() {
+            synchronized (PENDING) {
+                List<InitCommand> commands = PENDING.get(originalClass);
+                int index = commands != null ? commands.indexOf(this) : -1;
+                if (index < 0) {
+                    return false;
+                }
+                for (InitCommand later : commands.subList(index + 1, commands.size())) {
+                    if (!Boolean.FALSE.equals(later.isAccepted())) {
+                        return false;
+                    }
+                }
+                commands.subList(0, index).clear();
+                return true;
+            }
+        }
+
+        /**
+         * @return whether the JVM accepted the redefinition so far, null if not known. Does not wait.
+         */
+        private Boolean isAccepted() {
+            Boolean result = change != null ? change.getResult() : null;
+            if (result == null) {
+                result = accepted;
+            }
+            if (result != null) {
+                return result;
+            }
+            // valid until the next redefinition moves the counter
+            int current = RedefinitionCounter.get(originalClass);
+            return current != RedefinitionCounter.UNKNOWN && redefinitions != RedefinitionCounter.UNKNOWN
+                    ? (Boolean) (current > redefinitions) : null;
+        }
+
+        private Boolean isRedefined() {
+            Boolean accepted = isAccepted();
+            return accepted == null && change != null ? change.waitForResult() : accepted;
         }
 
         /**
@@ -352,9 +447,8 @@ public class ClassInitPlugin {
         return difference;
     }
 
-    private static StaticFields staticFields(ClassLoader classLoader) {
-        PluginConfiguration configuration = PluginManager.getInstance().getPluginConfiguration(classLoader);
-        String value = configuration != null ? configuration.getProperty(STATIC_FIELDS_PROPERTY) : null;
+    private static StaticFields staticFields(ClassLoader classLoader, String className) {
+        String value = PluginManager.getInstance().getStaticFieldPolicy(classLoader, className);
         if (value == null || value.trim().isEmpty()) {
             return StaticFields.NEW;
         }

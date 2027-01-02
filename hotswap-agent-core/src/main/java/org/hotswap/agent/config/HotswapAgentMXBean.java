@@ -24,7 +24,7 @@ import java.util.Map;
 import org.hotswap.agent.reload.ReloadReport;
 
 /**
- * Read-only view of the agent. JMX maps reports to CompositeData, maps to TabularData
+ * Management interface of the agent. JMX maps reports to CompositeData, maps to TabularData
  * and lists to arrays, so clients need no agent classes.
  */
 public interface HotswapAgentMXBean {
@@ -33,6 +33,15 @@ public interface HotswapAgentMXBean {
     Map<String, List<String>> getPlugins();
 
     Map<String, Map<String, String>> getConfiguration();
+
+    /** Snapshot of agent-wide overrides only, keyed by class pattern. */
+    Map<String, String> getStaticFieldPolicies();
+
+    /** Override the policy for future redefinitions in all class loaders. */
+    void setStaticFieldPolicy(String classPattern, String mode);
+
+    /** Remove the override for this exact pattern, leaving configured rules untouched. */
+    void clearStaticFieldPolicy(String classPattern);
 
     ReloadReport getLastReload();
 

@@ -185,6 +185,14 @@ The system property `hotswapagent.version` is available even when JMX is disable
 * `LastStartedReloadId` includes the reload in progress and starts at `0` before the first reload.
 * `waitForReload(long sinceId, long timeoutMillis)` returns the oldest retained report with an ID greater
   than `sinceId`, or `null` if the wait expires. A report with state `TIMED_OUT` may be incomplete.
+* `setStaticFieldPolicy(String classPattern, String mode)` overrides `new`, `changed` or `all` for future
+  redefinitions across class loaders. `clearStaticFieldPolicy(String classPattern)` removes that override.
+  Set it before saving the class and wait for the reload report containing that class before clearing it.
+* `StaticFieldPolicies` is a read-only snapshot of active JMX overrides, keyed by class pattern.
+  See [ClassInit rules](hotswap-agent-core/src/main/java/org/hotswap/agent/plugin/jvm/README.md#choosing-a-policy-per-class).
+
+Restrict JMX operation access to trusted clients. The `all` policy can reset application state and repeat
+initializer side effects on the next reload.
 
 Before compiling, read `LastStartedReloadId` as `initialId`. After compiling, pass it to `waitForReload`.
 Check that the report contains the expected classes and inspect their statuses. If an unrelated reload
@@ -201,6 +209,8 @@ late results, call `getReloads(id - 1)` and look for that ID among the last 20 r
 static field updates and command errors, are missing from the timed-out report.
 
 JMX clients can read the reports as `CompositeData` and the per-loader maps as `TabularData` without agent classes.
+For Java clients, use `MBeanServerConnection.invoke` for operations. A typed proxy for the full MXBean
+interface cannot reconstruct `ReloadReport` from `CompositeData`.
 
 AI coding agents can read the reports through the MCP server [hotswap-agent-mcp](hotswap-agent-mcp/README.md).
 

@@ -97,6 +97,42 @@ Fields computed from a reinitialized field keep their values as well, the messag
 The change is recognized in classes loaded from a directory after the agent was started, and in other classes since their
 second redefinition. A change in a method called by the initializer is not recognized.
 
+#### Choosing a policy per class
+
+To reset a cache on every reload and rerun changed initializers in a configuration package, put these rules
+in `hotswap-agent.properties`:
+
+```properties
+classInit.staticFields=new
+classInit.staticFields.changed=com.example.config.*
+classInit.staticFields.all=com.example.Cache,com.example.Registry
+classInit.staticFields.new=com.example.config.SessionState
+```
+
+Each list accepts comma-separated binary class names (such as `com.example.Outer$Inner`) and prefixes ending
+in `*`. A prefix matches subpackages and nested classes too. An exact name wins, then the longest matching
+prefix, then the local `classInit.staticFields` default. Only if none of these matches does the agent
+consult the configuration of the nearest parent class loader, e.g. the one of an EAR for its WAR. For example,
+an application setting `classInit.staticFields=all` overrides a parent rule for `com.example.*`. With no applicable
+setting the mode is `new`. If the same pattern occurs in multiple lists in one configuration, the agent logs a warning
+and uses the first match in the order `new`, `changed`, `all`.
+
+To change the policy at runtime, invoke `setStaticFieldPolicy("com.example.Cache", "changed")` on
+`org.hotswap.agent:type=HotswapAgent` **before** compiling or saving the class. The override applies across
+class loaders until you call `clearStaticFieldPolicy("com.example.Cache")` or restart the JVM. Setting the
+same pattern replaces its mode. Matching JMX overrides take precedence over all file rules and use the same
+exact-name and longest-prefix order. Clearing removes only the supplied pattern.
+
+The read-only JMX attribute `StaticFieldPolicies` lists the active overrides as a map from pattern to mode.
+Wait for a completed reload report containing the class before clearing an override. Saving the file can
+return before compilation or transformation starts, so clearing the rule immediately may remove it too soon.
+
+The agent selects the mode during transformation. If a second redefinition replaces the initializer while
+the first one is still queued, the latest initializer uses the stronger of the two modes
+(`all` > `changed` > `new`) and runs once for both. For example, clearing `changed` before a second,
+method-only edit still lets the pending field change take effect. This does not change the stored rules. The reload
+report records the effective mode in `staticFields.mode` when it reports static field changes.
+
 #### Implementation notes:
 Content of '<clinit>' method is copied to '$$ha$clinit'. Assignment to surviving members are removed using javassist.
 '$$ha$clinit' method is called after class is redefined in JVM: when JBR reports the redefinition finished, otherwise
