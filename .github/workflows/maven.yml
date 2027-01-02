@@ -48,6 +48,15 @@ jobs:
           path: dcevm-11.0.15+1
           key: dcevm-11.0.15+1-linux-x64
 
+      - name: Test the javax registry plugin with RESTEasy 4
+        run: |
+          export JAVA_HOME=$PWD/dcevm-11.0.15+1
+          export PATH=$JAVA_HOME/bin:$PATH
+          mvn -B -pl plugin/hotswap-agent-resteasy-registry-plugin -am package \
+            -Dresteasy.artifact=resteasy-core -Dresteasy-jaxrs.version=4.7.3.Final \
+            -Dtest=RefreshRegistryCommandTest,ResteasyRegistryPluginTest -Dsurefire.failIfNoSpecifiedTests=false
+        shell: bash
+
       - name: Maven install
         run: |
           export JAVA_HOME=$PWD/dcevm-11.0.15+1

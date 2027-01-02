@@ -32,9 +32,8 @@ import javax.ws.rs.core.UriBuilder;
 
 import org.hotswap.agent.command.MergeableCommand;
 import org.hotswap.agent.logging.AgentLogger;
-import org.hotswap.agent.logging.AgentLogger.Level;
-import org.jboss.resteasy.core.ResourceInvoker;
 import org.jboss.resteasy.core.ResourceMethodRegistry;
+import org.jboss.resteasy.core.registry.ClassExpression;
 import org.jboss.resteasy.core.registry.RootClassNode;
 import org.jboss.resteasy.core.registry.RootNode;
 import org.jboss.resteasy.plugins.server.resourcefactory.POJOResourceFactory;
@@ -96,7 +95,13 @@ public class RefreshRegistryCommand extends MergeableCommand {
             // Several classes redefined at once are reloaded by a command each, in their own threads. The registry is
             // not thread safe.
             synchronized (registry) {
-                reload(registry);
+                try {
+                    reload(registry);
+                } finally {
+                    if (registry instanceof ResourceMethodRegistry) {
+                        clearMatchCaches((ResourceMethodRegistry) registry);
+                    }
+                }
             }
         } catch (Exception e) {
             LOGGER.error("Could not reload rest class {}", e, className);
@@ -132,16 +137,15 @@ public class RefreshRegistryCommand extends MergeableCommand {
         //Iterate over all known methods for this className
         if (registry instanceof ResourceMethodRegistry) {
             ResourceMethodRegistry rm = ResourceMethodRegistry.class.cast(registry);
-            Map<String, List<ResourceInvoker>> bounded = rm.getBounded();
-            for (Entry<String, List<ResourceInvoker>> e : bounded.entrySet()) {
+            Map<String, ? extends List<?>> bounded = rm.getBounded();
+            for (Entry<String, ? extends List<?>> e : bounded.entrySet()) {
                 LOGGER.debug("Examining {}", e.getKey());
-                for (ResourceInvoker r : e.getValue()) {
-                    if(LOGGER.isLevelEnabled(Level.DEBUG)){
-                        LOGGER.debug("Examining {} for method {} in class {}", e.getKey(), r.getMethod().getName(),
-                                r.getMethod().getDeclaringClass());
-                    }
-                    if (isRegisteredFor(r, getResourceLocator(r))) {
-                        removeRegistration(rm, e.getKey(), r.getMethod());
+                for (Object invoker : e.getValue()) {
+                    if (isRegisteredFor(invoker, getResourceLocator(invoker))) {
+                        Method method = getMethod(invoker);
+                        if (method != null) {
+                            removeRegistration(rm, e.getKey(), method);
+                        }
                     }
                 }
             }
@@ -188,8 +192,8 @@ public class RefreshRegistryCommand extends MergeableCommand {
             return registrations;
         }
         ResourceMethodRegistry rm = (ResourceMethodRegistry) registry;
-        for (Entry<String, List<ResourceInvoker>> entry : rm.getBounded().entrySet()) {
-            for (ResourceInvoker invoker : entry.getValue()) {
+        for (Entry<String, ? extends List<?>> entry : rm.getBounded().entrySet()) {
+            for (Object invoker : entry.getValue()) {
                 ResourceLocator locator = getResourceLocator(invoker);
                 if (!isRegisteredFor(invoker, locator)) {
                     continue;
@@ -248,22 +252,33 @@ public class RefreshRegistryCommand extends MergeableCommand {
         }
     }
 
+    // ResourceInvoker moved from core to spi in RESTEasy 4.
+    private static Method getMethod(Object invoker) {
+        try {
+            return (Method) invoker.getClass().getMethod("getMethod").invoke(invoker);
+        } catch (ReflectiveOperationException e) {
+            LOGGER.debug("Unable to get the method of {}", e, invoker);
+            return null;
+        }
+    }
+
     /**
      * Checks if the invoker was registered for the class: by the root resource class (with @Path) it was registered
      * for, as its methods may be declared by a superclass or inherited by a registered subclass, and a Spring bean
      * class may extend the class with @Path, else by the class declaring its method.
      */
-    private boolean isRegisteredFor(ResourceInvoker invoker, ResourceLocator locator) {
+    private boolean isRegisteredFor(Object invoker, ResourceLocator locator) {
         Class<?> registeredClass = locator == null || locator.getResourceClass() == null
                 ? null : locator.getResourceClass().getClazz();
         if (registeredClass == null) {
-            registeredClass = invoker.getMethod().getDeclaringClass();
+            Method method = getMethod(invoker);
+            return method != null && method.getDeclaringClass().getName().equals(className);
         }
         return registeredClass.getName().equals(className);
     }
 
     // Both resource methods and subresource locators keep their original metadata in the method field.
-    private static ResourceLocator getResourceLocator(ResourceInvoker invoker) {
+    private static ResourceLocator getResourceLocator(Object invoker) {
         try {
             for (Class<?> c = invoker.getClass(); c != null; c = c.getSuperclass()) {
                 try {
@@ -280,7 +295,7 @@ public class RefreshRegistryCommand extends MergeableCommand {
         return null;
     }
 
-    private ResourceFactory getResourceFactory(ResourceInvoker invoker) {
+    private ResourceFactory getResourceFactory(Object invoker) {
         // ResourceMethodInvoker and ResourceLocatorInvoker keep it in the field "resource"
         for (Class<?> c = invoker.getClass(); c != null; c = c.getSuperclass()) {
             try {
@@ -300,17 +315,47 @@ public class RefreshRegistryCommand extends MergeableCommand {
 
     @SuppressWarnings("unchecked")
     private <T> T get(ResourceMethodRegistry rm, String field) {
-        Class<?> c;
         try {
-            c = classLoader.loadClass(ResourceMethodRegistry.class.getName());
-            Field f = c.getField(field);
-            return (T) f.get(rm);
-        } catch (ClassNotFoundException | NoSuchFieldException | SecurityException | IllegalArgumentException
-                | IllegalAccessException e) {
+            return (T) getField(ResourceMethodRegistry.class, rm, field);
+        } catch (NoSuchFieldException | RuntimeException | IllegalAccessException e) {
             LOGGER.error("Could not get field {}", e, field);
         }
 
         return null;
+    }
+
+    /**
+     * RESTEasy caches which method matched a request and does not forget it with the registration of the method. The
+     * cache is dropped only with the last resource of a class path, not if another class has the same @Path: a removed
+     * method would still be called, and a changed one with the parameters it had before.
+     */
+    private void clearMatchCaches(ResourceMethodRegistry rm) {
+        try {
+            Field cache = RootNode.class.getDeclaredField("cache");
+            cache.setAccessible(true);
+            if (rm.isWiderMatching()) {
+                clearMatchCache(cache, get(rm, "rootNode"));
+            } else {
+                Map<?, ?> bounded = (Map<?, ?>) getField(RootClassNode.class, get(rm, "root"), "bounded");
+                for (Object expression : bounded.values()) {
+                    clearMatchCache(cache, ((ClassExpression) expression).getRoot());
+                }
+            }
+        } catch (NoSuchFieldException e) {
+            // RESTEasy 3.11 has no match cache.
+        } catch (Exception e) {
+            LOGGER.debug("Unable to clear the match cache of {}", e, rm);
+        }
+    }
+
+    private static void clearMatchCache(Field cache, RootNode rootNode) throws IllegalAccessException {
+        ((Map<?, ?>) cache.get(rootNode)).clear();
+    }
+
+    private static Object getField(Class<?> declaringClass, Object object, String name) throws NoSuchFieldException, IllegalAccessException {
+        Field field = declaringClass.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(object);
     }
 
     private void removeRegistration(ResourceMethodRegistry rm, String path, Method method) {

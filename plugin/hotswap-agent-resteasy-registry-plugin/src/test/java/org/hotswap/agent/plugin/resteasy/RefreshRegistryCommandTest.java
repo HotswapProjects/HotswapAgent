@@ -20,6 +20,7 @@ package org.hotswap.agent.plugin.resteasy;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -46,8 +47,8 @@ import org.hotswap.agent.javassist.ClassPool;
 import org.hotswap.agent.javassist.CtClass;
 import org.hotswap.agent.javassist.LoaderClassPath;
 import org.hotswap.agent.javassist.bytecode.AnnotationsAttribute;
-import org.jboss.resteasy.core.ResourceInvoker;
 import org.jboss.resteasy.core.ResourceMethodRegistry;
+import org.jboss.resteasy.mock.MockHttpRequest;
 import org.jboss.resteasy.plugins.server.resourcefactory.POJOResourceFactory;
 import org.jboss.resteasy.plugins.spring.SpringResourceFactory;
 import org.jboss.resteasy.plugins.server.resourcefactory.SingletonResource;
@@ -157,6 +158,24 @@ public class RefreshRegistryCommandTest {
         }
     }
 
+    @Path("/shared")
+    public static class SharedPathResource {
+        @GET
+        @Path("/first")
+        public String get() {
+            return "first";
+        }
+    }
+
+    @Path("/shared")
+    public static class OtherSharedPathResource {
+        @GET
+        @Path("/second")
+        public String get() {
+            return "second";
+        }
+    }
+
     /**
      * Creates the resource another way than RESTEasy itself, as SpringResourceFactory of resteasy-spring.
      */
@@ -200,7 +219,7 @@ public class RefreshRegistryCommandTest {
      */
     @Test
     public void keepResourceFactory() throws Exception {
-        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
         ResourceFactory factory = new ManagedFactory(ManagedResource.class);
         registry.addResourceFactory(factory);
 
@@ -216,7 +235,7 @@ public class RefreshRegistryCommandTest {
      */
     @Test
     public void keepResourceFactoryOfResourceWithInheritedMethods() throws Exception {
-        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
         ResourceFactory factory = new ManagedFactory(InheritingResource.class);
         registry.addResourceFactory(factory);
 
@@ -232,7 +251,7 @@ public class RefreshRegistryCommandTest {
      */
     @Test
     public void keepResourceFactoriesOfResourceAndSubclass() throws Exception {
-        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
         ResourceFactory subFactory = new ManagedFactory(SubResource.class);
         ResourceFactory baseFactory = new ManagedFactory(BaseResource.class);
         registry.addResourceFactory(subFactory);
@@ -253,7 +272,7 @@ public class RefreshRegistryCommandTest {
      */
     @Test
     public void singletonStaysTheSameInstance() throws Exception {
-        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
         SingletonResourceClass instance = new SingletonResourceClass();
         registry.addSingletonResource(instance);
 
@@ -270,7 +289,7 @@ public class RefreshRegistryCommandTest {
      */
     @Test
     public void keepContextOfSpringResourceFactory() throws Exception {
-        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
         DefaultListableBeanFactory beanFactory = new DefaultListableBeanFactory();
         beanFactory.registerSingleton("contextResource", new ContextResource());
         SpringResourceFactory factory = new SpringResourceFactory("contextResource", beanFactory, ContextResource.class);
@@ -290,7 +309,7 @@ public class RefreshRegistryCommandTest {
      */
     @Test
     public void keepResourceFactoryOfSubclassBean() throws Exception {
-        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
         ResourceFactory factory = new ManagedFactory(BeanOfResource.class);
         registry.addResourceFactory(factory);
 
@@ -306,7 +325,7 @@ public class RefreshRegistryCommandTest {
      */
     @Test
     public void implementationOfReloadedInterfaceStaysPerRequest() throws Exception {
-        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
         registry.addPerRequestResource(ApiImpl.class);
 
         refresh(registry, Api.class);
@@ -323,7 +342,7 @@ public class RefreshRegistryCommandTest {
      */
     @Test
     public void classWithoutPathIsNotRegisteredAgain() throws Exception {
-        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
         registry.addResourceFactory(new ManagedFactory(BeanOfRemovedPathResource.class));
         assertEquals(1, resourceFactories(registry, "/removed").size());
 
@@ -363,7 +382,7 @@ public class RefreshRegistryCommandTest {
      */
     @Test
     public void keepAllResourceFactories() throws Exception {
-        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
         ResourceFactory factory = new ManagedFactory(TwiceResource.class);
         registry.addResourceFactory(factory);
         registry.addPerRequestResource(TwiceResource.class);
@@ -482,7 +501,7 @@ public class RefreshRegistryCommandTest {
 
     @Test
     public void perRequestResourceStaysPerRequest() throws Exception {
-        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
         registry.addPerRequestResource(PlainResource.class);
 
         refresh(registry, PlainResource.class);
@@ -501,7 +520,7 @@ public class RefreshRegistryCommandTest {
         Class<?>[] classes = { ManagedResource.class, PlainResource.class, SingletonResourceClass.class, BaseResource.class,
                 ContextResource.class, TwiceResource.class };
         String[] paths = { "/managed", "/plain", "/singleton", "/base", "/context", "/twice" };
-        ResourceMethodRegistry registry = new ResourceMethodRegistry(new ResteasyProviderFactory());
+        ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
         for (Class<?> c : classes) {
             registry.addPerRequestResource(c);
         }
@@ -543,6 +562,28 @@ public class RefreshRegistryCommandTest {
         assertEquals(Collections.emptyList(), missing);
     }
 
+    /**
+     * RESTEasy caches the matched method of a request. The cache survives the removal of a resource if another class has
+     * the same path.
+     */
+    @Test
+    public void matchedMethodIsNotCachedAfterReload() throws Exception {
+        for (boolean widerMatching : new boolean[] { false, true }) {
+            ResourceMethodRegistry registry = new ResourceMethodRegistry(ResteasyProviderFactory.newInstance());
+            registry.setWiderMatching(widerMatching);
+            registry.addPerRequestResource(SharedPathResource.class);
+            registry.addPerRequestResource(OtherSharedPathResource.class);
+            Object old = registry.getResourceInvoker(MockHttpRequest.get("/shared/first"));
+            assertSame(old, registry.getResourceInvoker(MockHttpRequest.get("/shared/first")));
+
+            refresh(registry, SharedPathResource.class);
+
+            Object reloaded = registry.getResourceInvoker(MockHttpRequest.get("/shared/first"));
+            assertNotSame(old, reloaded);
+            assertSame(registry.getBounded().get("/shared/first").get(0), reloaded);
+        }
+    }
+
     private static void refresh(Registry registry, Class<?> resourceClass) {
         refresh(registry, resourceClass.getClassLoader(), resourceClass.getName(), resourceClass);
     }
@@ -566,9 +607,9 @@ public class RefreshRegistryCommandTest {
     private static List<ResourceFactory> resourceFactories(ResourceMethodRegistry registry, String path)
             throws Exception {
         List<ResourceFactory> factories = new ArrayList<>();
-        List<ResourceInvoker> invokers = registry.getBounded().get(path);
+        List<?> invokers = registry.getBounded().get(path);
         if (invokers != null) {
-            for (ResourceInvoker invoker : invokers) {
+            for (Object invoker : invokers) {
                 Field field = invoker.getClass().getDeclaredField("resource");
                 field.setAccessible(true);
                 factories.add((ResourceFactory) field.get(invoker));
