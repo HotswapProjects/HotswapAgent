@@ -24,6 +24,7 @@ import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
@@ -192,7 +193,7 @@ public class PluginConfiguration {
             }
 
         } else {
-            // search for resources not known by parent classloader (defined in THIS classloader exclusively)
+            // search for resources not known by parent classloaders (defined in THIS classloader exclusively)
             // this is necessary in case of parent classloader precedence
             try {
                 Enumeration<URL> urls = null;
@@ -205,22 +206,18 @@ public class PluginConfiguration {
                     urls = ClassLoader.getSystemResources(PLUGIN_CONFIGURATION);
                 }
 
+                // a parent may hide the file of its own parent
+                List<URL> parentUrls = new ArrayList<>();
+                for (PluginConfiguration ancestor = parent; ancestor != null; ancestor = ancestor.parent) {
+                    ClassLoader parentClassLoader = ancestor.getClassLoader();
+                    parentUrls.addAll(Collections.list(parentClassLoader == null
+                            ? ClassLoader.getSystemResources(PLUGIN_CONFIGURATION)
+                            : parentClassLoader.getResources(PLUGIN_CONFIGURATION)));
+                }
+
                 while (urls.hasMoreElements()) {
                     URL url = urls.nextElement();
-
-                    boolean found = false;
-
-                    ClassLoader parentClassLoader = parent.getClassLoader();
-                    Enumeration<URL> parentUrls = parentClassLoader == null
-                            ? ClassLoader.getSystemResources(PLUGIN_CONFIGURATION)
-                            : parentClassLoader.getResources(PLUGIN_CONFIGURATION);
-
-                    while (parentUrls.hasMoreElements()) {
-                        if (url.equals(parentUrls.nextElement()))
-                            found = true;
-                    }
-
-                    if (!found) {
+                    if (!parentUrls.contains(url)) {
                         configurationURL = url;
                         break;
                     }

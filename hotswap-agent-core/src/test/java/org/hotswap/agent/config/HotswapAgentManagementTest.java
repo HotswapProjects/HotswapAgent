@@ -27,6 +27,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import javax.management.MBeanServer;
 import javax.management.MBeanServerFactory;
@@ -159,6 +160,55 @@ public class HotswapAgentManagementTest {
             assertEquals("all", manager.getStaticFieldPolicy(child, "lib.Cache"));
             assertEquals("all", manager.getStaticFieldPolicy(child, "other.Cache"));
             assertEquals("changed", manager.getStaticFieldPolicy(child, "lib.Other"));
+        }
+    }
+
+    @Test
+    public void nestedClassLoaderUsesItsOwnFileBeforeTheOneOfItsParent() throws Exception {
+        File ear = folder.newFolder();
+        File war = folder.newFolder();
+        Files.write(ear.toPath().resolve("hotswap-agent.properties"), Arrays.asList(
+                "classInit.staticFields=all", "watchResources=ear", "webappDir=ear"));
+        Files.write(war.toPath().resolve("hotswap-agent.properties"), Arrays.asList(
+                "classInit.staticFields.new=app.State", "webappDir=war"));
+        ClassLoader agent = PluginManager.class.getClassLoader();
+        manager.classLoaderConfigurations.put(agent, new PluginConfiguration(null, agent, false));
+        try (URLClassLoader parent = new URLClassLoader(new URL[]{ear.toURI().toURL()}, agent);
+             URLClassLoader child = new URLClassLoader(new URL[]{war.toURI().toURL()}, parent);
+             URLClassLoader withoutFile = new URLClassLoader(new URL[0], child)) {
+            // the parents are not initialized yet
+            manager.initClassLoader(withoutFile);
+            assertTrue(manager.classLoaderConfigurations.containsKey(parent));
+            assertTrue(manager.classLoaderConfigurations.containsKey(child));
+            assertEquals("all", manager.getStaticFieldPolicy(parent, "app.State"));
+            for (ClassLoader loader : Arrays.asList(child, withoutFile)) {
+                assertEquals("new", manager.getStaticFieldPolicy(loader, "app.State"));
+                assertEquals("all", manager.getStaticFieldPolicy(loader, "app.Other"));
+                assertEquals("war", manager.getPluginConfiguration(loader).getProperty("webappDir"));
+                assertEquals("ear", manager.getPluginConfiguration(loader).getProperty("watchResources"));
+            }
+            assertTrue(manager.getPluginConfiguration(child).containsPropertyFile());
+            assertFalse(manager.getPluginConfiguration(withoutFile).containsPropertyFile());
+        }
+    }
+
+    @Test
+    public void excludedParentClassLoaderIsNotInitialized() throws Exception {
+        ClassLoader agent = PluginManager.class.getClassLoader();
+        manager.classLoaderConfigurations.put(agent, new PluginConfiguration(null, agent, false));
+        manager.getHotswapTransformer().setExcludedClassLoaderPatterns(
+                Collections.singletonList(Pattern.compile(".*ExcludedLoader")));
+        try (ExcludedLoader parent = new ExcludedLoader(agent);
+             URLClassLoader child = new URLClassLoader(new URL[0], parent)) {
+            manager.initClassLoader(child);
+            assertFalse(manager.classLoaderConfigurations.containsKey(parent));
+            assertSame(manager.classLoaderConfigurations.get(agent), manager.getPluginConfiguration(child).parent);
+        }
+    }
+
+    private static class ExcludedLoader extends URLClassLoader {
+        ExcludedLoader(ClassLoader parent) {
+            super(new URL[0], parent);
         }
     }
 

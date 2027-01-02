@@ -214,6 +214,8 @@ public class PluginManager {
             classLoader.equals(getClass().getClassLoader().getParent()))
             return;
 
+        PluginConfiguration parentConfiguration = initParentClassLoader(classLoader);
+
         // synchronize ClassLoader patching - multiple classloaders may be patched at the same time
         // and they may synchronize loading for security reasons and introduce deadlocks
         try {
@@ -228,7 +230,7 @@ public class PluginManager {
             }
 
             // create new configuration for the classloader
-            PluginConfiguration pluginConfiguration = new PluginConfiguration(getPluginConfiguration(getClass().getClassLoader()), classLoader, false);
+            PluginConfiguration pluginConfiguration = new PluginConfiguration(parentConfiguration, classLoader, false);
             classLoaderConfigurations.put(classLoader, pluginConfiguration);
             pluginConfiguration.init();
         } finally {
@@ -238,6 +240,28 @@ public class PluginManager {
         // call listeners
         for (ClassLoaderInitListener classLoaderInitListener : classLoaderInitListeners)
             classLoaderInitListener.onInit(classLoader);
+    }
+
+    /**
+     * Initialize the nearest parent which is not excluded, its configuration is inherited.
+     *
+     * @return configuration of the parent, or of the agent classloader if there is no other parent
+     */
+    private PluginConfiguration initParentClassLoader(ClassLoader classLoader) {
+        ClassLoader agentClassLoader = getClass().getClassLoader();
+        ClassLoader agentParent = agentClassLoader != null ? agentClassLoader.getParent() : null;
+        ClassLoader parent = classLoader != null ? classLoader.getParent() : null;
+        while (parent != null && parent != agentClassLoader && parent != agentParent) {
+            if (hotswapTransformer.shouldScheduleClassLoader(parent)) {
+                initClassLoader(parent);
+                PluginConfiguration configuration = classLoaderConfigurations.get(parent);
+                if (configuration != null) {
+                    return configuration;
+                }
+            }
+            parent = parent.getParent();
+        }
+        return getPluginConfiguration(agentClassLoader);
     }
 
     /**

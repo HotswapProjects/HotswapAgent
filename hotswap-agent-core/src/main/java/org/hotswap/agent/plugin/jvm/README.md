@@ -112,8 +112,8 @@ classInit.staticFields.new=com.example.config.SessionState
 Each list accepts comma-separated binary class names (such as `com.example.Outer$Inner`) and prefixes ending
 in `*`. A prefix matches subpackages and nested classes too. An exact name wins, then the longest matching
 prefix, then the local `classInit.staticFields` default. Only if none of these matches does the agent
-consult the parent configuration. For example, an application setting `classInit.staticFields=all` overrides
-a parent rule for `com.example.*`. With no applicable setting the mode is `new`. If the same pattern occurs in
+consult the configuration of the nearest parent class loader, e.g. the one of an EAR for its WAR. For example,
+an application setting `classInit.staticFields=all` overrides a parent rule for `com.example.*`. With no applicable setting the mode is `new`. If the same pattern occurs in
 multiple lists in one configuration, the agent logs a warning and uses the first match in the order
 `new`, `changed`, `all`.
 

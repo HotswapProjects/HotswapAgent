@@ -406,7 +406,10 @@ public class HotswapTransformer implements ClassFileTransformer {
         return seenClassLoaders.get(classLoader) != null && seenClassLoaders.get(classLoader);
     }
 
-    private boolean shouldScheduleClassLoader(final ClassLoader classLoader) {
+    /**
+     * @return false if the class loader is excluded, by default or by the configuration
+     */
+    public boolean shouldScheduleClassLoader(final ClassLoader classLoader) {
         String name = classLoader.getClass().getName();
         if (excludedClassLoaders.contains(name)) {
             return false;
