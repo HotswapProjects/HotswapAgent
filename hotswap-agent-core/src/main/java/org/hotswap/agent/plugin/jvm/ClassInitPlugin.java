@@ -31,7 +31,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.hotswap.agent.annotation.LoadEvent;
 import org.hotswap.agent.annotation.OnClassLoadEvent;
@@ -85,8 +84,9 @@ public class ClassInitPlugin {
         ALL
     }
 
-    // A later transformation replaces $$ha$clinit before a queued command can invoke it.
-    private static final Map<Class<?>, InitCommand> PENDING = new ConcurrentHashMap<>();
+    // Commands which are going to run $$ha$clinit, from the oldest one. A later redefinition replaces the method before
+    // a queued command can invoke it, so only the last redefinition accepted by the JVM runs it, for the older ones too.
+    private static final Map<Class<?>, List<InitCommand>> PENDING = new HashMap<>();
 
     public static boolean reloadFlag;
 
@@ -112,6 +112,8 @@ public class ClassInitPlugin {
         if (isSyntheticClass(originalClass)) {
             return;
         }
+
+        settlePending(originalClass);
 
         final String className = ctClass.getName();
 
@@ -228,21 +230,38 @@ public class ClassInitPlugin {
         }
     }
 
-    private static StaticFields effectiveMode(Class<?> clazz, StaticFields requested) {
-        InitCommand pending = PENDING.get(clazz);
-        if (pending != null && pending.mode.compareTo(requested) > 0) {
-            int current = RedefinitionCounter.get(clazz);
-            // A rejected redefinition also scheduled a command, but did not install its initializer.
-            if (current == RedefinitionCounter.UNKNOWN || current > pending.redefinitions) {
-                return pending.mode;
+    /**
+     * The previous redefinitions of the class are finished when a new one starts. Remember which of them the JVM accepted
+     * before the new one moves the counter, a rejected one would be taken for accepted then.
+     */
+    private static void settlePending(Class<?> clazz) {
+        synchronized (PENDING) {
+            for (InitCommand pending : PENDING.getOrDefault(clazz, Collections.<InitCommand>emptyList())) {
+                if (pending.accepted == null) {
+                    pending.accepted = pending.isAccepted();
+                }
             }
         }
-        return requested;
+    }
+
+    private static StaticFields effectiveMode(Class<?> clazz, StaticFields requested) {
+        StaticFields mode = requested;
+        synchronized (PENDING) {
+            for (InitCommand pending : PENDING.getOrDefault(clazz, Collections.<InitCommand>emptyList())) {
+                // A rejected redefinition also scheduled a command, but did not install its initializer.
+                if (pending.mode.compareTo(mode) > 0 && !Boolean.FALSE.equals(pending.isAccepted())) {
+                    mode = pending.mode;
+                }
+            }
+        }
+        return mode;
     }
 
     private static void schedule(InitCommand command) {
-        if (command.initialize && command.mode != StaticFields.NEW) {
-            PENDING.put(command.originalClass, command);
+        if (command.initialize) {
+            synchronized (PENDING) {
+                PENDING.computeIfAbsent(command.originalClass, k -> new ArrayList<>()).add(command);
+            }
         }
         updateReloadFlag(1);
         try {
@@ -267,6 +286,8 @@ public class ClassInitPlugin {
         // null if the class is not recorded
         private final Change change;
         private final Report report;
+        // set when the next redefinition of the class starts, null if not known
+        private volatile Boolean accepted;
 
         InitCommand(ClassLoader classLoader, Class<?> originalClass, StaticFields mode, boolean initialize, Change change, Report report) {
             this.classLoader = classLoader;
@@ -284,7 +305,7 @@ public class ClassInitPlugin {
             try {
                 Class<?> clazz = originalClass;
                 // null if not known
-                Boolean redefined = isRedefined(clazz);
+                Boolean redefined = isRedefined();
                 if (Boolean.FALSE.equals(redefined)) {
                     LOGGER.debug("Class {} was not redefined, its static fields are not initialized", className);
                     return;
@@ -299,6 +320,10 @@ public class ClassInitPlugin {
                 if (!last && mode != StaticFields.NEW) {
                     // the record was not updated, so the last redefinition does what follows from this one as well
                     LOGGER.debug("Class {} was redefined again, its static fields are initialized then", className);
+                    return;
+                }
+                if (initialize && !claimInitializer()) {
+                    LOGGER.debug("Initializer of class {} is invoked by a later redefinition", className);
                     return;
                 }
                 if (initialize) {
@@ -332,17 +357,57 @@ public class ClassInitPlugin {
         }
 
         private void finished() {
-            // A newer command for this class may already own the pending initialization.
-            PENDING.remove(originalClass, this);
+            synchronized (PENDING) {
+                List<InitCommand> commands = PENDING.get(originalClass);
+                if (commands != null && commands.remove(this) && commands.isEmpty()) {
+                    PENDING.remove(originalClass);
+                }
+            }
             updateReloadFlag(-1);
         }
 
-        private Boolean isRedefined(Class<?> clazz) {
-            int current = RedefinitionCounter.get(clazz);
-            if (current != RedefinitionCounter.UNKNOWN && redefinitions != RedefinitionCounter.UNKNOWN) {
-                return current > redefinitions;
+        /**
+         * Commands of one class may run at the same time and in any order.
+         *
+         * @return false if the command of a later redefinition invokes the initializer, or has invoked it already
+         */
+        private boolean claimInitializer() {
+            synchronized (PENDING) {
+                List<InitCommand> commands = PENDING.get(originalClass);
+                int index = commands != null ? commands.indexOf(this) : -1;
+                if (index < 0) {
+                    return false;
+                }
+                for (InitCommand later : commands.subList(index + 1, commands.size())) {
+                    if (!Boolean.FALSE.equals(later.isAccepted())) {
+                        return false;
+                    }
+                }
+                commands.subList(0, index).clear();
+                return true;
             }
-            return change != null ? change.waitForResult() : null;
+        }
+
+        /**
+         * @return whether the JVM accepted the redefinition so far, null if not known. Does not wait.
+         */
+        private Boolean isAccepted() {
+            Boolean result = change != null ? change.getResult() : null;
+            if (result == null) {
+                result = accepted;
+            }
+            if (result != null) {
+                return result;
+            }
+            // valid until the next redefinition moves the counter
+            int current = RedefinitionCounter.get(originalClass);
+            return current != RedefinitionCounter.UNKNOWN && redefinitions != RedefinitionCounter.UNKNOWN
+                    ? (Boolean) (current > redefinitions) : null;
+        }
+
+        private Boolean isRedefined() {
+            Boolean accepted = isAccepted();
+            return accepted == null && change != null ? change.waitForResult() : accepted;
         }
 
         /**

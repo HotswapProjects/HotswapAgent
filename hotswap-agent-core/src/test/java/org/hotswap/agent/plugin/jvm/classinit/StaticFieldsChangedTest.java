@@ -27,6 +27,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.lang.instrument.ClassDefinition;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -50,7 +51,7 @@ public class StaticFieldsChangedTest {
 
     // counts calls of count(), in another class, so that it does not belong to the static initializer
     private static final String COUNTER =
-            " class Counter { static List<String> calls = new ArrayList<>(); static <T> T count(String name, T value) { calls.add(name); return value; } }";
+            " class Counter { static List<String> calls = new ArrayList<>(); static synchronized <T> T count(String name, T value) { calls.add(name); return value; } }";
 
     private App app;
 
@@ -407,6 +408,176 @@ public class StaticFieldsChangedTest {
         app.hotswap(String.format(source, 3, ""));
         assertEquals(2, app.get("A", "i"));
         assertEquals(Collections.emptyList(), calls());
+    }
+
+    /**
+     * The initializer of the second redefinition initializes also the field added by the first one.
+     */
+    @Test
+    public void pendingNewThenAllRunsInitializerOnce() throws Exception {
+        pendingNew("all", false);
+        assertEquals(1, app.get("A", "i"));
+        assertEquals(Arrays.asList("i", "added", "block"), calls());
+    }
+
+    @Test
+    public void pendingNewThenChangedRunsInitializerOnce() throws Exception {
+        pendingNew("changed", false);
+        assertEquals(42, app.get("A", "i"));
+        assertEquals(Arrays.asList("added"), calls());
+    }
+
+    /**
+     * The command of the rejected redefinition does nothing, the first one must initialize the added field.
+     */
+    @Test
+    public void pendingNewRunsWhenAllIsRejected() throws Exception {
+        pendingNew("all", true);
+        assertEquals(42, app.get("A", "i"));
+        assertEquals(1, Collections.frequency(calls(), "added"));
+    }
+
+    private void pendingNew(String secondMode, boolean reject) throws Exception {
+        String source = "class A { static int i = Counter.count(\"i\", 1); %s static { Counter.count(\"block\", 0); } %s }";
+        String added = "static String added = Counter.count(\"added\", \"5\");";
+        start("new", String.format(source, "", ""));
+        app.set("A", "i", 42);
+        Map<Class<?>, byte[]> first = app.definitions(String.format(source, added, ""));
+        Map<Class<?>, byte[]> second = app.definitions(String.format(source, added, "void added() {}"));
+        PluginManager manager = PluginManager.getInstance();
+        queued(() -> {
+            manager.hotswap(first);
+            manager.setStaticFieldPolicy("A", secondMode);
+            if (reject) {
+                rejectByJvm(second, false);
+            } else {
+                manager.hotswap(second);
+            }
+        });
+        assertEquals("5", app.get("A", "added"));
+    }
+
+    /**
+     * all -> rejected -> new, before any command runs.
+     */
+    @Test
+    public void pendingAllSurvivesRejectedRedefinition() throws Exception {
+        pendingAllThenRejected(false);
+    }
+
+    @Test
+    public void pendingAllSurvivesRejectedDebuggerRedefinition() throws Exception {
+        pendingAllThenRejected(true);
+    }
+
+    private void pendingAllThenRejected(boolean debugger) throws Exception {
+        String source = "class A { static int i = Counter.count(\"i\", 1); %s }";
+        start("new", String.format(source, ""));
+        app.set("A", "i", 42);
+        Map<Class<?>, byte[]> first = app.definitions(String.format(source, "void first() {}"));
+        Map<Class<?>, byte[]> rejected = app.definitions(String.format(source, "void rejected() {}"));
+        Map<Class<?>, byte[]> last = app.definitions(String.format(source, "void last() {}"));
+        PluginManager manager = PluginManager.getInstance();
+        queued(() -> {
+            manager.setStaticFieldPolicy("A", "all");
+            redefine(first, debugger);
+            rejectByJvm(rejected, debugger);
+            manager.clearStaticFieldPolicy("A");
+            redefine(last, debugger);
+        });
+        assertEquals(1, app.get("A", "i"));
+        assertEquals(Arrays.asList("i"), calls());
+    }
+
+    /**
+     * all is rejected -> changed -> new. The later redefinitions move the counter of the class, all must not be taken
+     * for accepted.
+     */
+    @Test
+    public void rejectedAllIsNotCarried() throws Exception {
+        rejectedAllThenChanged(false, false);
+    }
+
+    @Test
+    public void rejectedDebuggerAllIsNotCarried() throws Exception {
+        rejectedAllThenChanged(true, true);
+    }
+
+    @Test
+    public void rejectedDebuggerAllIsNotCarriedByAgent() throws Exception {
+        rejectedAllThenChanged(true, false);
+    }
+
+    private void rejectedAllThenChanged(boolean debuggerRejected, boolean debugger) throws Exception {
+        String source = "class A { static int i = Counter.count(\"i\", %d); static int keep = Counter.count(\"keep\", 7); %s }";
+        start("new", String.format(source, 1, ""));
+        app.set("A", "keep", 42);
+        Map<Class<?>, byte[]> rejected = app.definitions(String.format(source, 1, "void rejected() {}"));
+        Map<Class<?>, byte[]> changed = app.definitions(String.format(source, 2, "void changed() {}"));
+        Map<Class<?>, byte[]> last = app.definitions(String.format(source, 2, "void last() {}"));
+        PluginManager manager = PluginManager.getInstance();
+        queued(() -> {
+            manager.setStaticFieldPolicy("A", "all");
+            rejectByJvm(rejected, debuggerRejected);
+            manager.setStaticFieldPolicy("A", "changed");
+            redefine(changed, debugger);
+            manager.clearStaticFieldPolicy("A");
+            redefine(last, debugger);
+        });
+        assertEquals(2, app.get("A", "i"));
+        assertEquals(42, app.get("A", "keep"));
+        assertEquals(Arrays.asList("i"), calls());
+    }
+
+    /**
+     * Run the redefinitions of A before any of their commands.
+     */
+    private void queued(App.Redefinition redefinitions) throws Exception {
+        SchedulerImpl scheduler = new SchedulerImpl(false);
+        Scheduler previous = setScheduler(scheduler);
+        try {
+            redefinitions.run();
+            scheduler.run();
+            assertTrue("reloadFlag is not reset", app.waitForReload());
+        } finally {
+            PluginManager.getInstance().clearStaticFieldPolicy("A");
+            setScheduler(previous);
+            scheduler.stop();
+        }
+    }
+
+    /**
+     * @param debugger HotswapAgent is not told whether it succeeded
+     */
+    private static void redefine(Map<Class<?>, byte[]> definitions, boolean debugger) throws Exception {
+        if (!debugger) {
+            PluginManager.getInstance().hotswap(definitions);
+            return;
+        }
+        for (Map.Entry<Class<?>, byte[]> definition : definitions.entrySet()) {
+            PluginManager.getInstance().getInstrumentation().redefineClasses(
+                    new ClassDefinition(definition.getKey(), definition.getValue()));
+        }
+    }
+
+    /**
+     * Redefine A with a final superclass, which the JVM rejects after the transformers ran.
+     */
+    private static void rejectByJvm(Map<Class<?>, byte[]> definitions, boolean debugger) throws Exception {
+        Map<Class<?>, byte[]> invalid = new HashMap<>();
+        for (Map.Entry<Class<?>, byte[]> definition : definitions.entrySet()) {
+            ClassFile classFile = new ClassFile(new DataInputStream(new ByteArrayInputStream(definition.getValue())));
+            classFile.setSuperclass("java.lang.String");
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            classFile.write(new DataOutputStream(output));
+            invalid.put(definition.getKey(), output.toByteArray());
+        }
+        try {
+            redefine(invalid, debugger);
+        } catch (IllegalStateException | UnsupportedOperationException | LinkageError | InternalError expected) {
+            return;
+        }
+        throw new AssertionError("the redefinition should be rejected");
     }
 
     /**

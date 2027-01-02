@@ -113,9 +113,9 @@ Each list accepts comma-separated binary class names (such as `com.example.Outer
 in `*`. A prefix matches subpackages and nested classes too. An exact name wins, then the longest matching
 prefix, then the local `classInit.staticFields` default. Only if none of these matches does the agent
 consult the configuration of the nearest parent class loader, e.g. the one of an EAR for its WAR. For example,
-an application setting `classInit.staticFields=all` overrides a parent rule for `com.example.*`. With no applicable setting the mode is `new`. If the same pattern occurs in
-multiple lists in one configuration, the agent logs a warning and uses the first match in the order
-`new`, `changed`, `all`.
+an application setting `classInit.staticFields=all` overrides a parent rule for `com.example.*`. With no applicable
+setting the mode is `new`. If the same pattern occurs in multiple lists in one configuration, the agent logs a warning
+and uses the first match in the order `new`, `changed`, `all`.
 
 To change the policy at runtime, invoke `setStaticFieldPolicy("com.example.Cache", "changed")` on
 `org.hotswap.agent:type=HotswapAgent` **before** compiling or saving the class. The override applies across
@@ -129,9 +129,9 @@ return before compilation or transformation starts, so clearing the rule immedia
 
 The agent selects the mode during transformation. If a second redefinition replaces the initializer while
 the first one is still queued, the latest initializer uses the stronger of the two modes
-(`all` > `changed` > `new`). For example, clearing `changed` before a second, method-only edit still lets
-the pending field change take effect. This does not change the stored rules. The reload report records
-the effective mode in `staticFields.mode` when it reports static field changes.
+(`all` > `changed` > `new`) and runs once for both. For example, clearing `changed` before a second,
+method-only edit still lets the pending field change take effect. This does not change the stored rules. The reload
+report records the effective mode in `staticFields.mode` when it reports static field changes.
 
 #### Implementation notes:
 Content of '<clinit>' method is copied to '$$ha$clinit'. Assignment to surviving members are removed using javassist.
