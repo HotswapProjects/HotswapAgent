@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.hotswap.agent.javassist.CannotCompileException;
 import org.hotswap.agent.javassist.ClassPool;
@@ -32,6 +33,7 @@ import org.hotswap.agent.javassist.CtField;
 import org.hotswap.agent.javassist.CtMethod;
 import org.hotswap.agent.javassist.NotFoundException;
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.util.WeakIdentitySet;
 import org.hotswap.agent.util.ReflectionHelper;
 
 /**
@@ -42,7 +44,7 @@ public class HaCdiCommons {
     private static final AgentLogger LOGGER = AgentLogger.getLogger(HaCdiCommons.class);
 
     private static final String BEAN_REGISTRY_FIELD = "$$ha$beanRegistry";
-    private static final Map<Class<? extends Annotation>, Class<?>> scopeToContextMap = new HashMap<>();
+    private static final Map<Class<? extends Annotation>, Class<?>> scopeToContextMap = new ConcurrentHashMap<>();
     private static final Map<HaCdiExtraContext, Boolean> extraContexts = new HashMap<>();
 
     private static Boolean isJakarta;
@@ -101,7 +103,7 @@ public class HaCdiCommons {
      */
     public static void addBeanRegistryToContext(ClassPool classPool, CtClass ctClass) throws CannotCompileException {
         CtField beanRegistryFld = CtField.make(
-            "public static java.util.Map " + BEAN_REGISTRY_FIELD + ";" , ctClass
+            "public static final java.util.Map " + BEAN_REGISTRY_FIELD + " = new java.util.concurrent.ConcurrentHashMap();", ctClass
         );
         ctClass.addField(beanRegistryFld);
     }
@@ -152,26 +154,16 @@ public class HaCdiCommons {
     }
 
     private static String getRegistrationCode(boolean isJakarta) {
-        String result =
-            "if(" + BEAN_REGISTRY_FIELD + "==null){" +
-                BEAN_REGISTRY_FIELD + "=new java.util.concurrent.ConcurrentHashMap();" +
-            "}"+
-            "org.hotswap.agent.plugin.cdi.HaCdiCommons.registerContextClass(this.getScope(),this.getClass());" +
-            "if($_!=null && $1 instanceof " + resolveJakartaPackage(isJakarta) + ".enterprise.inject.spi.Bean){" +
-                "String key=((" + resolveJakartaPackage(isJakarta) + ".enterprise.inject.spi.Bean) $1).getBeanClass().getName();" +
-                "java.util.Map m=" + BEAN_REGISTRY_FIELD + ".get(key);" +
-                "if(m==null) {" +
-                    "synchronized(" + BEAN_REGISTRY_FIELD + "){" +
-                        "m=" + BEAN_REGISTRY_FIELD + ".get(key);" +
-                        "if(m==null) {" +
-                            "m=java.util.Collections.synchronizedMap(new java.util.WeakHashMap());" +
-                            BEAN_REGISTRY_FIELD + ".put(key,m);" +
-                        "}" +
-                    "}" +
-                "}" +
-                "m.put($_, java.lang.Boolean.TRUE);" +
+        String beanType = resolveJakartaPackage(isJakarta) + ".enterprise.inject.spi.Bean";
+        return "org.hotswap.agent.plugin.cdi.HaCdiCommons.registerContextClass(this.getScope(),this.getClass());" +
+            "if ($_ != null && $1 instanceof " + beanType + ") {" +
+                "org.hotswap.agent.plugin.cdi.HaCdiCommons.registerBeanInstance(" + BEAN_REGISTRY_FIELD +
+                    ", ((" + beanType + ") $1).getBeanClass().getName(), $_);" +
             "}";
-        return result;
+    }
+
+    public static void registerBeanInstance(Map<String, WeakIdentitySet> registry, String beanClass, Object instance) {
+        registry.computeIfAbsent(beanClass, key -> new WeakIdentitySet()).add(instance);
     }
 
     /**
@@ -180,22 +172,20 @@ public class HaCdiCommons {
      * @param bean the bean
      * @return the bean instances
      */
-    @SuppressWarnings({ "rawtypes"})
+    @SuppressWarnings("unchecked")
     public static List<Object> getBeanInstances(Object bean) {
         List<Object> result = new ArrayList<>();
         Class<?> contextClass = getContextClass(getBeanScope(bean));
         if (contextClass != null) {
-          Map beanRegistry = (Map) getBeanRegistry(contextClass);
-          if (beanRegistry != null) {
-              Map m = (Map) beanRegistry.get(getBeanClass(bean).getName());
-              if (m != null) {
-                  result.addAll(m.keySet());
-              } else {
-                  LOGGER.debug("BeanRegistry is empty for bean class '{}'", getBeanClass(bean).getName());
-              }
-          } else {
-              LOGGER.error("BeanRegistry field not found in context class '{}'", contextClass.getName());
-          }
+            Map<String, WeakIdentitySet> registry = (Map<String, WeakIdentitySet>) getBeanRegistry(contextClass);
+            if (registry != null) {
+                WeakIdentitySet instances = registry.get(getBeanClass(bean).getName());
+                if (instances != null) {
+                    result.addAll(instances.snapshot());
+                }
+            } else {
+                LOGGER.error("BeanRegistry field not found in context class '{}'", contextClass.getName());
+            }
         }
         for (HaCdiExtraContext extraContext: extraContexts.keySet()) {
             List<Object> instances = extraContext.getBeanInstances(getBeanClass(bean));
@@ -228,9 +218,8 @@ public class HaCdiCommons {
     public static void registerContextClass(Class<? extends Annotation> scope, Class<?> contextClass) {
         Map<Class<? extends Annotation>, Class<?>> currentScopeToContextMap = getCurrentScopeToContextMap();
 
-        if (!currentScopeToContextMap.containsKey(scope)) {
+        if (currentScopeToContextMap.putIfAbsent(scope, contextClass) == null) {
             LOGGER.debug("Registering scope '{}' to scopeToContextMap@{}", scope.getName(), System.identityHashCode(currentScopeToContextMap));
-            currentScopeToContextMap.put(scope, contextClass);
         }
     }
 

@@ -23,6 +23,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Set;
 
+import jakarta.enterprise.context.spi.AlterableContext;
 import jakarta.enterprise.context.spi.Context;
 import jakarta.enterprise.context.spi.Contextual;
 
@@ -62,10 +63,13 @@ public class ContextualReloadHelper {
      * @return
      */
     public static boolean addToReloadSet(Context ctx, Contextual<?> managedBean) {
+        if (!(ctx instanceof AlterableContext)) {
+            return false;
+        }
         try {
             LOGGER.debug("Adding bean in '{}' : {}", ctx.getClass(), managedBean);
-            // Concrete contexts inherit the public field from the transformed base class.
-            Field toRedefine = ctx.getClass().getField("$$ha$toReloadWeld");
+            // An inherited queue can be shared across sessions. Use immediate reinjection instead.
+            Field toRedefine = ctx.getClass().getDeclaredField("$$ha$toReloadWeld");
             Set toReload = Set.class.cast(toRedefine.get(ctx));
             if (toReload == null) {
                 toReload = new HashSet();
@@ -73,7 +77,9 @@ public class ContextualReloadHelper {
             }
             toReload.add(managedBean);
             return true;
-        } catch(Exception e) {
+        } catch (NoSuchFieldException e) {
+            return false;
+        } catch (Exception e) {
             LOGGER.warning("Context {} is not patched. Can not add {} to reload set", e, ctx, managedBean);
         }
         return false;

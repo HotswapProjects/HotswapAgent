@@ -249,7 +249,7 @@ public class BeanReloadExecutor {
 
         try {
             bean.getProducer().inject(instance, (CreationalContext) m.invoke(beanManager, bean));
-            LOGGER.debug("Bean instance '{}' injection points was reinjected.", instance);
+            LOGGER.debug("Reinjected instance of '{}'.", bean.getBeanClass().getName());
         } catch (IllegalAccessException | IllegalArgumentException | InvocationTargetException e) {
             LOGGER.error("beanManager.createCreationalContext(beanManager, bean) invocation failed beanManagerClass='{}', beanClass='{}'", e,
                     bean.getBeanClass().getName(), bean.getClass().getName());
@@ -263,8 +263,15 @@ public class BeanReloadExecutor {
             List<Context> ctxList = contexts.get(managedBean.getScope());
 
             if (ctxList != null) {
-                for(Context context: ctxList) {
-                    doReloadBeanInContext(beanManager, managedBean, context);
+                boolean reinject = false;
+                for (Context context : ctxList) {
+                    if (!ContextualReloadHelper.addToReloadSet(context, managedBean)) {
+                        reinject = true;
+                    }
+                }
+                // The fallback visits all tracked instances for the scope, regardless of context.
+                if (reinject) {
+                    doReinjectBean(beanManager, managedBean);
                 }
             } else {
                 LOGGER.debug("No active contexts for bean '{}' in scope '{}'", managedBean.getBeanClass().getName(),  managedBean.getScope());
@@ -286,16 +293,6 @@ public class BeanReloadExecutor {
             LOGGER.warning("BeanManagerImpl.contexts not accessible", e);
         }
         return Collections.emptyMap();
-    }
-
-    @SuppressWarnings({ "unchecked", "rawtypes" })
-    private static void doReloadBeanInContext(BeanManagerImpl beanManager, ManagedBean managedBean, Context context) {
-        if(ContextualReloadHelper.addToReloadSet(context, managedBean)) {
-            LOGGER.debug("Bean {}, added to reload set in context '{}'", managedBean, context.getClass());
-        } else {
-            // fallback for not patched contexts
-            doReinjectBean(beanManager, managedBean);
-        }
     }
 
     @SuppressWarnings({ "rawtypes", "unchecked" })

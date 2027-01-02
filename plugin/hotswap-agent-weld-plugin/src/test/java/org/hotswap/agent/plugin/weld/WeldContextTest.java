@@ -20,70 +20,102 @@ package org.hotswap.agent.plugin.weld;
 
 import java.io.Serializable;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import javax.enterprise.context.ApplicationScoped;
-import javax.enterprise.context.Dependent;
 import javax.enterprise.context.SessionScoped;
+import javax.enterprise.context.spi.Context;
 import javax.enterprise.inject.spi.Bean;
 import javax.enterprise.inject.spi.BeanManager;
 import org.hotswap.agent.plugin.cdi.HaCdiCommons;
 import org.hotswap.agent.plugin.weld.beans.ContextualReloadHelper;
-import org.hotswap.agent.plugin.weld.beans.WeldHotswapContext;
 import org.jboss.weld.context.bound.BoundSessionContext;
 import org.jboss.weld.environment.se.Weld;
 import org.jboss.weld.environment.se.WeldContainer;
+import org.jboss.weld.util.ForwardingContext;
 import org.junit.Test;
 
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.*;
 
 public class WeldContextTest {
     @SessionScoped
-    public static class SessionBean implements Serializable {
+    public static class EqualBean implements Serializable {
         private static final long serialVersionUID = 1L;
+
+        @Override public int hashCode() { return 1; }
+        @Override public boolean equals(Object other) { return other instanceof EqualBean; }
+    }
+
+    @SessionScoped
+    public static class UnsafeBean implements Serializable {
+        private static final long serialVersionUID = 1L;
+
+        @Override public int hashCode() { throw new AssertionError("Unexpected hashCode call"); }
+        @Override public boolean equals(Object other) { throw new AssertionError("Unexpected equals call"); }
     }
 
     @Test
-    public void sessionInstanceIsTrackedAndCanBeReloadedBetweenRequests() {
-        Weld weld = new Weld().disableDiscovery().addBeanClass(SessionBean.class);
+    public void tracksEachSessionByIdentityOutsideAnActiveRequest() {
+        Weld weld = new Weld().disableDiscovery().addBeanClass(EqualBean.class).addBeanClass(UnsafeBean.class);
         WeldContainer container = weld.initialize();
         try {
             BoundSessionContext session = container.instance().select(BoundSessionContext.class).get();
             BeanManager manager = container.getBeanManager();
-            assertTrue(manager.getContext(ApplicationScoped.class) instanceof WeldHotswapContext);
-            assertTrue(manager.getContext(Dependent.class) instanceof WeldHotswapContext);
-            Bean<?> bean = manager.resolve(manager.getBeans(SessionBean.class));
-            Map<String, Object> store = new HashMap<>();
-            session.associate(store);
-            session.activate();
-            Object instance;
-            try {
-                instance = create(session, manager, bean);
-            } finally {
-                session.deactivate();
-                session.dissociate(store);
-            }
-            assertTrue(HaCdiCommons.isRegisteredScope(SessionScoped.class));
-            assertTrue(HaCdiCommons.getBeanInstances(bean).contains(instance));
+            Bean<?> unsafe = manager.resolve(manager.getBeans(UnsafeBean.class));
+            Object instance = inNewSession(session, manager, unsafe);
+            assertTrue(HaCdiCommons.getBeanInstances(unsafe).stream().anyMatch(value -> value == instance));
 
-            // A reload can also request a fresh instance on the next activation.
-            assertTrue(ContextualReloadHelper.addToReloadSet(session, bean));
-            session.associate(store);
-            session.activate();
-            try {
-                assertTrue(session.isActive());
-                assertNull(session.get(bean));
-            } finally {
-                session.deactivate();
-                session.dissociate(store);
-            }
+            Bean<?> bean = manager.resolve(manager.getBeans(EqualBean.class));
+            Object first = inNewSession(session, manager, bean);
+            Object second = inNewSession(session, manager, bean);
+            assertNotSame(first, second);
+            assertTrue(HaCdiCommons.isRegisteredScope(SessionScoped.class));
+            assertFalse(ContextualReloadHelper.addToReloadSet(session, bean));
+            List<Object> tracked = HaCdiCommons.getBeanInstances(bean);
+            assertEquals(1, tracked.stream().filter(value -> value == first).count());
+            assertEquals(1, tracked.stream().filter(value -> value == second).count());
         } finally {
             weld.shutdown();
         }
     }
 
-    private static <T> T create(BoundSessionContext session, BeanManager manager, Bean<T> bean) {
-        return session.get(bean, manager.createCreationalContext(bean));
+    @Test
+    public void sharedAndNonAlterableContextsFallBackToReinjection() {
+        Weld weld = new Weld().disableDiscovery().addBeanClass(EqualBean.class);
+        WeldContainer container = weld.initialize();
+        try {
+            BeanManager manager = container.getBeanManager();
+            Context application = manager.getContext(ApplicationScoped.class);
+            Bean<?> bean = manager.resolve(manager.getBeans(EqualBean.class));
+            assertFalse(ContextualReloadHelper.addToReloadSet(application, bean));
+
+            // Like Weld's passivating wrapper for a custom Context, this has no destroy method.
+            Context wrapper = new ForwardingContext() {
+                @Override
+                protected Context delegate() {
+                    return application;
+                }
+            };
+            assertFalse(ContextualReloadHelper.addToReloadSet(wrapper, bean));
+            assertTrue(wrapper.isActive());
+        } finally {
+            weld.shutdown();
+        }
+    }
+
+    private static <T> T inNewSession(BoundSessionContext session, BeanManager manager, Bean<T> bean) {
+        Map<String, Object> store = new HashMap<>();
+        session.associate(store);
+        session.activate();
+        try {
+            T instance = session.get(bean, manager.createCreationalContext(bean));
+            assertNotNull(instance);
+            assertSame(instance, session.get(bean));
+            return instance;
+        } finally {
+            session.deactivate();
+            session.dissociate(store);
+        }
     }
 }

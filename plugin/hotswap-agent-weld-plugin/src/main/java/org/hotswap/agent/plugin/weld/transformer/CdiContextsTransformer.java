@@ -44,16 +44,15 @@ public class CdiContextsTransformer {
 
     /**
      * Add context reloading functionality to base contexts classes.
-     * Weld 2 uses context, Weld 3 moved the implementations to contexts.
      *
      * @param classPool the class pool
      * @param ctClass   the class
      * @throws NotFoundException      the not found exception
      * @throws CannotCompileException the cannot compile exception
      */
-    @OnClassLoadEvent(classNameRegexp = "(org.jboss.weld.contexts?.AbstractManagedContext)|" +
-                                        "(org.jboss.weld.contexts?.AbstractSharedContext)|" +
-                                        "(org.jboss.weld.contexts?.unbound.DependentContextImpl)|" +
+    @OnClassLoadEvent(classNameRegexp = "(org.jboss.weld.context.AbstractManagedContext)|" +
+                                        "(org.jboss.weld.context.AbstractSharedContext)|" +
+                                        "(org.jboss.weld.context.unbound.DependentContextImpl)|" +
                                         "(org.jboss.weld.util.ForwardingContext)|" +
                                         "(org.apache.myfaces.flow.cdi.FlowScopedContextImpl)|" +
                                         "(org.apache.myfaces.cdi.view.ViewScopeContextImpl)"
@@ -103,7 +102,7 @@ public class CdiContextsTransformer {
     }
 
     /**
-     * Add custom tracker field to session context
+     * Track contextual instances outside active requests. Weld 2 uses context and Weld 3 uses contexts.
      *
      * @param classPool the class pool
      * @param ctClass   the class
