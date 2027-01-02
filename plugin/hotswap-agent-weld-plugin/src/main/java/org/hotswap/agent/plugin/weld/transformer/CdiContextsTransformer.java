@@ -102,14 +102,14 @@ public class CdiContextsTransformer {
     }
 
     /**
-     * Add custom tracker field to session context
+     * Track contextual instances outside active requests. Weld 2 uses context and Weld 3 uses contexts.
      *
      * @param classPool the class pool
      * @param ctClass   the class
      * @throws NotFoundException      the not found exception
      * @throws CannotCompileException the cannot compile exception
      */
-    @OnClassLoadEvent(classNameRegexp = "org.jboss.weld.context.AbstractContext")
+    @OnClassLoadEvent(classNameRegexp = "org.jboss.weld.contexts?.AbstractContext")
     public static void transformHttpSessionContext(ClassPool classPool, CtClass ctClass) throws NotFoundException, CannotCompileException {
         if (HaCdiCommons.isJakarta(classPool)) {
             return;
