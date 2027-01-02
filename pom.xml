@@ -121,4 +121,17 @@
         </plugins>
     </build>
 
+    <profiles>
+        <profile>
+            <!-- The MCP Java SDK needs Java 17, the rest is also built on DCEVM 11 -->
+            <id>mcp</id>
+            <activation>
+                <jdk>[17,)</jdk>
+            </activation>
+            <modules>
+                <module>hotswap-agent-mcp</module>
+            </modules>
+        </profile>
+    </profiles>
+
 </project>
