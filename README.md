@@ -212,6 +212,20 @@ only method body change, which makes it practically unusable. DCEVM is a JVM (Ho
 structural class change on hotswap (with an exception to a hierarchy change). Although hotswap agent works
 even with standard java, we recommend using DCEVM (and all tutorials use DCEVM as target JVM).
 
+#### Debugger hot swap fails after redeployment on JetBrains Runtime
+
+On affected JBR 21 and 25 builds with `-XX:+AllowEnhancedClassRedefinition`, a debugger hot swap
+after redeployment can cause an `IllegalAccessError` or a loader constraint violation (`LinkageError`).
+If the previous deployment's class loader is still in memory, the debugger may redefine both copies
+of a class. JBR can then resolve the class through the wrong loader. This can happen even without
+HotswapAgent. See [JBR-10953](https://youtrack.jetbrains.com/issue/JBR-10953) and the
+[WildFly report](https://github.com/HotswapProjects/HotswapAgent/issues/830).
+
+After redeployment, **before the first debugger hot swap**, you can request garbage collection
+with `jcmd <pid> GC.run` on the server JVM. This may pause the JVM and only helps if the old
+class loader can be collected. It cannot help if the loader leaks or both applications are still
+running. If hot swap has already broken the application, restart the server JVM.
+
 ### Hotswap Agent
 Hotswap agent is a plugin container with plugin manager, plugin registry, and several agent services
 (e.g. to watch for class/resource change). It helps with common tasks and classloading issues. It scans the classpath
