@@ -20,6 +20,7 @@ package org.hotswap.agent.config;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -37,6 +38,7 @@ import java.util.Map;
 
 import org.hotswap.agent.command.impl.SchedulerImpl;
 import org.hotswap.agent.util.RedefinedClassRegistry;
+import org.hotswap.agent.watch.WatcherFactory;
 import org.junit.Test;
 
 public class PluginManagerHotswapTest {
@@ -155,6 +157,28 @@ public class PluginManagerHotswapTest {
                 });
 
         newPluginManager(instrumentation).hotswap(new HashMap<>());
+    }
+
+    /**
+     * Modules of an application are unloaded in parallel. Loading one of them again, or a class in it, must not
+     * initialize it after it was unloaded.
+     */
+    @Test
+    public void discardedClassLoaderIsNotInitializedAgain() throws Exception {
+        PluginManager pluginManager = newPluginManager(null);
+        ClassLoader classLoader = new ClassLoader(null) { };
+        pluginManager.classLoaderConfigurations.put(classLoader, new PluginConfiguration(classLoader));
+        Field field = PluginManager.class.getDeclaredField("watcher");
+        field.setAccessible(true);
+        field.set(pluginManager, new WatcherFactory().getWatcher());
+
+        pluginManager.discardClassLoader(classLoader);
+        pluginManager.initClassLoader(classLoader);
+
+        assertTrue(pluginManager.isDiscarded(classLoader));
+        assertFalse(pluginManager.classLoaderConfigurations.containsKey(classLoader));
+        assertNull(pluginManager.getPluginRegistry().initializePlugin("test.Plugin", classLoader));
+        assertFalse(pluginManager.isDiscarded(getClass().getClassLoader()));
     }
 
     private static PluginManager newPluginManager(Instrumentation instrumentation) throws Exception {

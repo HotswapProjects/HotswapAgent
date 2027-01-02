@@ -73,6 +73,13 @@ public class PluginManagerInvoker {
     }
 
     /**
+     * Like {@link #buildCallCloseClassLoader}, for a classloader that will not be used again.
+     */
+    public static String buildCallDiscardClassLoader(String classLoaderVar) {
+        return "org.hotswap.agent.config.PluginManager.getInstance().discardClassLoader(" + classLoaderVar + ");";
+    }
+
+    /**
      * Methods on plugin should be called via reflection, because the real plugin object is in parent classloader,
      * but plugin class may be defined in app classloader as well introducing ClassCastException on same class name.
      *
