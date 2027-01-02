@@ -24,6 +24,13 @@
             <version>${project.version}</version>
         </dependency>
 
+        <dependency>
+            <groupId>org.hotswapagent</groupId>
+            <artifactId>hotswap-agent-cdi-plugin</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+
         <!--Just to get jboss modules sources into IDE-->
         <dependency>
             <groupId>org.jboss.modules</groupId>

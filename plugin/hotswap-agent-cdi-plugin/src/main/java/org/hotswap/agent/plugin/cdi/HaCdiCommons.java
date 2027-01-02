@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.javassist.CannotCompileException;
 import org.hotswap.agent.javassist.ClassPool;
 import org.hotswap.agent.javassist.CtClass;
@@ -33,6 +34,7 @@ import org.hotswap.agent.javassist.CtMethod;
 import org.hotswap.agent.javassist.NotFoundException;
 import org.hotswap.agent.logging.AgentLogger;
 import org.hotswap.agent.util.ReflectionHelper;
+import org.hotswap.agent.util.classloader.ClassLoaderDefineClassPatcher;
 
 /**
  * Helper class for common names definition for CDI plugins
@@ -261,7 +263,11 @@ public class HaCdiCommons {
 
         if (classLoader != null) {
             try {
-                Class<?> clazz = classLoader.loadClass(HaCdiCommons.class.getName());
+                // A request can register a scope under the WAR TCCL and reload it under Weld or an EJB module.
+                // Keep using the agent's registry even when JBoss Modules defines its own helper classes.
+                Class<?> clazz = ClassLoaderDefineClassPatcher.loadsPluginClassesOnDemand(classLoader)
+                        ? Class.forName(HaCdiCommons.class.getName(), false, PluginManager.class.getClassLoader())
+                        : classLoader.loadClass(HaCdiCommons.class.getName());
                 if (clazz != HaCdiCommons.class) {
                     return (Map) ReflectionHelper.get(null, clazz, "scopeToContextMap");
                 }
