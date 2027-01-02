@@ -61,10 +61,11 @@ public class ContextualReloadHelper {
      * @param managedBean
      * @return
      */
-    public static boolean addToReloadSet(Context ctx,  Contextual<Object> managedBean)  {
+    public static boolean addToReloadSet(Context ctx, Contextual<?> managedBean) {
         try {
             LOGGER.debug("Adding bean in '{}' : {}", ctx.getClass(), managedBean);
-            Field toRedefine = ctx.getClass().getDeclaredField("$$ha$toReloadWeld");
+            // Concrete contexts inherit the public field from the transformed base class.
+            Field toRedefine = ctx.getClass().getField("$$ha$toReloadWeld");
             Set toReload = Set.class.cast(toRedefine.get(ctx));
             if (toReload == null) {
                 toReload = new HashSet();

@@ -203,8 +203,10 @@ public class BeanReloadExecutor {
 
     @SuppressWarnings("rawtypes")
     private static void doReinjectRegisteredBeanInstances(BeanManagerImpl beanManager, AbstractClassBean bean) {
-        for (Object instance: HaCdiCommons.getBeanInstances(bean)) {
-            if (instance != null) {
+        // The registry is keyed by class name and may still contain instances from a previous deployment.
+        Class<?> beanClass = bean.getBeanClass();
+        for (Object instance : HaCdiCommons.getBeanInstances(bean)) {
+            if (beanClass.isInstance(instance)) {
                 doCallInject(beanManager, bean, instance);
             }
         }
