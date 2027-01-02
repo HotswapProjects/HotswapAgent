@@ -171,17 +171,7 @@ public class ClassLoaderDefineClassPatcher {
                         public void visit(InputStream file) throws IOException {
 
                             // plugin classes are not skipped, copying the classes into the agent classloader needs them
-                            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-
-                            int readBytes;
-                            byte[] data = new byte[16384];
-
-                            while ((readBytes = file.read(data, 0, data.length)) != -1) {
-                                buffer.write(data, 0, readBytes);
-                            }
-
-                            buffer.flush();
-                            retList.add(buffer.toByteArray());
+                            retList.add(readBytes(file));
                         }
 
                     });
@@ -195,6 +185,35 @@ public class ClassLoaderDefineClassPatcher {
         return ret;
     }
 
+    /** A transformed loader can supply its own copies of plugin classes on demand. */
+    public interface OnDemand {
+        boolean $$ha$loadsPluginClasses();
+    }
+
+    public static boolean loadsPluginClassesOnDemand(ClassLoader loader) {
+        return loader instanceof OnDemand && ((OnDemand) loader).$$ha$loadsPluginClasses();
+    }
+
+    /** Called from the loader before system package delegation. Missing resources follow normal delegation. */
+    public static byte[] readPluginClass(String name) throws ClassNotFoundException {
+        String resource = "/" + name.replace('.', '/') + ".class";
+        try (InputStream in = ClassLoaderDefineClassPatcher.class.getResourceAsStream(resource)) {
+            return in == null ? null : readBytes(in);
+        } catch (IOException e) {
+            throw new ClassNotFoundException(name, e);
+        }
+    }
+
+    private static byte[] readBytes(InputStream in) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] data = new byte[16384];
+        int count;
+        while ((count = in.read(data)) != -1) {
+            buffer.write(data, 0, count);
+        }
+        return buffer.toByteArray();
+    }
+
     /**
      * Check if the classloader can be patched.
      * Typically skip synthetic classloaders.
@@ -203,6 +222,9 @@ public class ClassLoaderDefineClassPatcher {
      * @return if true, call patch()
      */
     public boolean isPatchAvailable(ClassLoader classLoader) {
+        if (loadsPluginClassesOnDemand(classLoader)) {
+            return false;
+        }
         // we can define class in any class loader
         // exclude synthetic classloader where it does not make any sense
 

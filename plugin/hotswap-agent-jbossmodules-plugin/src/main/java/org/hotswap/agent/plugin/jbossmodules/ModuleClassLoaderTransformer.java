@@ -19,14 +19,17 @@
 package org.hotswap.agent.plugin.jbossmodules;
 
 import org.hotswap.agent.annotation.OnClassLoadEvent;
+import org.hotswap.agent.config.PluginManager;
 import org.hotswap.agent.javassist.CannotCompileException;
 import org.hotswap.agent.javassist.ClassPool;
 import org.hotswap.agent.javassist.CtClass;
 import org.hotswap.agent.javassist.CtField;
 import org.hotswap.agent.javassist.CtMethod;
 import org.hotswap.agent.javassist.CtNewMethod;
+import org.hotswap.agent.javassist.Modifier;
 import org.hotswap.agent.javassist.NotFoundException;
 import org.hotswap.agent.logging.AgentLogger;
+import org.hotswap.agent.util.classloader.ClassLoaderDefineClassPatcher;
 import org.hotswap.agent.util.classloader.HotswapAgentClassLoaderExt;
 import org.hotswap.agent.util.classloader.WatchResourcesClassLoader;
 
@@ -38,6 +41,43 @@ import org.hotswap.agent.util.classloader.WatchResourcesClassLoader;
 public class ModuleClassLoaderTransformer {
 
     protected static AgentLogger LOGGER = AgentLogger.getLogger(ModuleClassLoaderTransformer.class);
+
+    // JBoss Modules delegates system packages (including agent plugins) before calling findClass.
+    // Intercept only module loaders, leaving other ConcurrentClassLoader subclasses alone.
+    @OnClassLoadEvent(classNameRegexp = "org.jboss.modules.ConcurrentClassLoader")
+    public static void patchConcurrentClassLoader(ClassPool pool, CtClass loader) throws NotFoundException, CannotCompileException {
+        CtMethod load;
+        try {
+            load = loader.getDeclaredMethod("performLoadClass",
+                    new CtClass[] { pool.get(String.class.getName()), CtClass.booleanType, CtClass.booleanType });
+        } catch (NotFoundException e) {
+            LOGGER.debug("Unknown ConcurrentClassLoader implementation, keeping eager plugin loading.");
+            return;
+        }
+        if (Modifier.isStatic(load.getModifiers()) || !Class.class.getName().equals(load.getReturnType().getName())) {
+            return;
+        }
+        loader.addMethod(CtNewMethod.make(
+                "public boolean $$ha$loadsPluginClasses() { return this instanceof org.jboss.modules.ModuleClassLoader; }",
+                loader));
+        load.insertBefore(
+                "if ($1 != null && $1.startsWith(\"" + PluginManager.PLUGIN_PACKAGE + ".\") && $$ha$loadsPluginClasses()) {" +
+                    "synchronized (getClassLoadingLock($1)) {" +
+                        "Class type = findLoadedClass($1);" +
+                        "if (type == null) {" +
+                            "byte[] bytes = " + ClassLoaderDefineClassPatcher.class.getName() + ".readPluginClass($1);" +
+                            "if (bytes != null) type = defineClass($1, bytes, 0, bytes.length);" +
+                        "}" +
+                        "if (type != null) {" +
+                            "if ($3) resolveClass(type);" +
+                            "return type;" +
+                        "}" +
+                    "}" +
+                "}");
+        // Only advertise on-demand loading once the hook is in place.
+        loader.addInterface(pool.get(ClassLoaderDefineClassPatcher.OnDemand.class.getName()));
+    }
+
     /**
      *
      * @param ctClass the ct class
